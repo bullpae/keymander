@@ -214,6 +214,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> std::io::Result
     Ok(())
 }
 
+/// `from` 을 `to` 로 옮기되 `to` 가 이미 있으면 덮지 않고 `AlreadyExists` — 하드 링크를 붙인 뒤
+/// 원래 이름을 지워 "없을 때만" 을 원자적으로 지킨다. 하드 링크를 못 쓰는 파일 시스템(exFAT·일부 네트워크
+/// 드라이브)이면 확인 뒤 rename 으로 물러선다 (그 사이 생긴 파일은 덮일 수 있다).
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => {
+            if to.exists() {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+            }
+            std::fs::rename(from, to)
+        }
+    }
+}
+
 /// 다른 프로세스와 읽고-고치고-쓰기를 나누는 잠금 — OS 파일 잠금(flock/LockFileEx)이라 프로세스가
 /// 죽거나 스레드가 끝나지 못해도 OS 가 풀어 준다. 잠금 파일은 지우지 않는다 — 지우면 다른 대기자가 연
 /// 옛 파일과 새 파일이 따로 잠겨 둘이 함께 들어온다(예전 존재 기반 잠금은 Windows 에서 삭제 대기 중

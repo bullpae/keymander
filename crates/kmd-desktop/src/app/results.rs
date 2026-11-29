@@ -33,6 +33,12 @@ impl App {
             && self.ime_settled_query.as_deref() != Some(self.query.as_str())
     }
 
+    /// 공백 말고 전부 자모인 질의 — 초성 검색
+    pub(super) fn is_chosung_query(query: &str) -> bool {
+        let mut chars = query.chars().filter(|c| !c.is_whitespace()).peekable();
+        chars.peek().is_some() && chars.all(kmd_core::hangul::is_jamo)
+    }
+
     /// 자모 꼬리 질의가 잠시 그대로면 검색한다 — 조합 중이었다면 그 사이 글자가 바뀐다
     pub(super) fn schedule_ime_settle(query: String) -> Task<Message> {
         Task::future(async move {

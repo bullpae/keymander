@@ -1880,3 +1880,12 @@ fn 고르지_않은_첫_줄은_재검색에서_따라가지_않는다() {
     assert_ne!(app.results[0].item.name, first);
     assert_eq!(app.selected, 0);
 }
+
+#[test]
+fn 초성_정착은_전부_자모인_질의만_기다린다() {
+    // 음절 뒤 자모(`한ㄱ`)는 치다 멈춘 것이다 — 조합 중 다시 그리지 않게 정착을 기다리지 않는다
+    assert!(App::is_chosung_query("ㅋㅋㅇㅌ"));
+    assert!(App::is_chosung_query("ㅋㅋ ㅇㅌ"));
+    assert!(!App::is_chosung_query("한ㄱ"));
+    assert!(!App::is_chosung_query("  "));
+}

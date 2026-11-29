@@ -31,11 +31,18 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
         warm("데몬 시작");
         let mut prev = clocks();
         let mut last_warm = prev.0;
+        // 잠들었다 깼다 — 화면이 켜질 때 데운다. 덮개를 닫은 채 잠깐 깬 것(DarkWake)은 화면이 꺼져 있어
+        // 건너뛴다. 예전엔 그 예열이 30분 창을 차지해, 정작 덮개를 연 진짜 복귀 때 데우지 않았다
+        let mut woke = false;
         while sleep_unless_shutdown(POLL, &shutdown) {
             let now = clocks();
-            if slept(prev, now) && due(last_warm, now.0) {
-                warm("절전 복귀");
-                last_warm = now.0;
+            woke |= slept(prev, now);
+            if woke && display_awake() {
+                woke = false;
+                if due(last_warm, now.0) {
+                    warm("절전 복귀");
+                    last_warm = now.0;
+                }
             }
             prev = now;
         }
@@ -68,6 +75,23 @@ fn warm(why: &str) {
         Ok(_) => tracing::info!("런처 예열({why}): {}ms", started.elapsed().as_millis()),
         Err(e) => tracing::debug!("런처 예열 생략({why}) — {exe}: {e}"),
     }
+}
+
+/// 사용자가 볼 화면이 켜져 있는가 (macOS DarkWake 는 꺼져 있다). 다른 OS 는 늘 참
+#[cfg(target_os = "macos")]
+fn display_awake() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayIsAsleep(display: u32) -> u32;
+    }
+    // SAFETY: 인자 없는 조회와 그 결과 ID 로 하는 조회
+    unsafe { CGDisplayIsAsleep(CGMainDisplayID()) == 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn display_awake() -> bool {
+    true
 }
 
 /// 마지막 예열(벽시계 ms) 뒤로 충분히 지났는지. 시계가 뒤로 가면 데운다.

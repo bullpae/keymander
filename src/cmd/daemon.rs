@@ -66,8 +66,16 @@ fn daemon_log_stdio() -> (std::process::Stdio, std::process::Stdio) {
         let _ = std::fs::create_dir_all(parent);
     }
     preserve_previous_log(&path);
-    if let Ok(file) = std::fs::File::create(&path) {
-        // 본인만 읽게 — 데몬이 같은 파일을 열 때도 0600 으로 맞춘다 (fsutil::open_log_file)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    // 본인만 읽게 — 만들 때부터 0600 (만든 뒤 바꾸면 그 사이 남이 열 수 있다).
+    // 예전에 만들어진 파일은 아래에서 고친다. 데몬도 같은 권한으로 연다 (fsutil::open_log_file)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(file) = opts.open(&path) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

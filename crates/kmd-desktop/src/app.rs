@@ -533,9 +533,14 @@ impl App {
             // 조합 중에도 warmup 유휴 타이머를 리셋한다. 그렇지 않으면 부팅 시
             // 예약된 WarmupTick이 첫 조합 도중 발화해 loading 토글 재렌더로
             // marked text가 깨지고 자모가 분리된다. (macOS)
-            // 초성 질의도 자모로 끝난다 — 입력이 멈추면 조합이 아니라고 보고 검색한다
-            let settle = Self::schedule_ime_settle(self.query.clone());
-            return self.with_activity_warmup(settle);
+            // 초성 질의(`ㅋㅋㅇㅌ`)도 자모로 끝난다 — 입력이 멈추면 조합이 아니라고 보고 검색한다.
+            // 글자 뒤에 자모가 붙은 것(`한ㄱ`)은 음절을 치다 멈춘 것이라 기다리지 않는다 — 조합 중 다시
+            // 그리면 자모가 갈라진다. 다음 글자가 오면 평소대로 찾는다 (v0.21.0 과 같음)
+            if Self::is_chosung_query(&self.query) {
+                let settle = Self::schedule_ime_settle(self.query.clone());
+                return self.with_activity_warmup(settle);
+            }
+            return self.with_activity_warmup(Task::none());
         }
         let search_task = self.perform_search();
         self.log_ime_state("QueryChanged:perform_search");

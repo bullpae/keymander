@@ -403,6 +403,16 @@ fn create_private_dir(dir: &Path) -> Result<(), SnapshotError> {
 
 /// 같은 디렉터리에 임시 이름으로 새로 만들고(심볼릭 링크를 따라가지 않음) 다 쓴 뒤 rename
 fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), SnapshotError> {
+    let tmp = write_tmp(dir, name, bytes)?;
+    if let Err(e) = fs::rename(&tmp, dir.join(name)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// 내용을 `.{name}.tmp-{pid}` 에 쓰고 디스크까지 내린다 — 죽어 남으면 [`cleanup_old`] 가 걷는다
+fn write_tmp(dir: &Path, name: &str, bytes: &[u8]) -> Result<std::path::PathBuf, SnapshotError> {
     let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
     let _ = fs::remove_file(&tmp);
     let mut opts = OpenOptions::new();
@@ -412,15 +422,16 @@ fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), SnapshotEr
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let mut f = opts.open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    drop(f);
-    if let Err(e) = fs::rename(&tmp, dir.join(name)) {
+    let written = (|| -> std::io::Result<()> {
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
         let _ = fs::remove_file(&tmp);
         return Err(e.into());
     }
-    Ok(())
+    Ok(tmp)
 }
 
 /// `write_new_file` 과 같지만 같은 이름이 이미 있으면 `AlreadyExists` — 임시 파일을 하드 링크로
@@ -430,27 +441,12 @@ fn write_new_file_exclusive(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), 
     if target.exists() {
         return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
     }
-    let tmp_name = format!("{name}.excl-{}", std::process::id());
-    write_new_file(dir, &tmp_name, bytes)?;
-    let tmp = dir.join(&tmp_name);
-    let linked = fs::hard_link(&tmp, &target);
-    match linked {
-        Ok(()) => {
-            let _ = fs::remove_file(&tmp);
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let _ = fs::remove_file(&tmp);
-            Err(e.into())
-        }
-        Err(_) => {
-            let r = fs::rename(&tmp, &target);
-            if r.is_err() {
-                let _ = fs::remove_file(&tmp);
-            }
-            r.map_err(Into::into)
-        }
+    let tmp = write_tmp(dir, name, bytes)?;
+    let r = crate::fsutil::rename_no_replace(&tmp, &target);
+    if r.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
+    r.map_err(Into::into)
 }
 
 /// 현재가 아닌 옛 세대 중 오래된 것을 지운다 — 실패(Windows 에서 아직 매핑 중)는 다음에 다시

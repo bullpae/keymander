@@ -54,6 +54,20 @@ pub(crate) fn fully_watched() -> bool {
     !cfg!(windows) && FULLY_WATCHED.load(Ordering::Relaxed)
 }
 
+/// 대기열이 넘쳐 버리는 이벤트가 본문 색인에 닿는지 감시 콜백에서 판정할 재료
+struct ContentFilter {
+    roots: Vec<PathBuf>,
+    allowed: HashSet<String>,
+}
+
+impl ContentFilter {
+    fn affects_any(&self, paths: &[PathBuf]) -> bool {
+        paths
+            .iter()
+            .any(|p| kmd_core::content_index::may_affect_content(p, &self.roots, &self.allowed))
+    }
+}
+
 pub(crate) enum Msg {
     /// 바뀐 경로들
     Paths(Vec<PathBuf>),
@@ -218,6 +232,12 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
         // 대기열이 넘쳐 버린 이벤트가 있다 — 루프가 한 번 다시 훑는다
         let overflow = Arc::new(AtomicBool::new(false));
         let event_overflow = overflow.clone();
+        // 버린 이벤트 중 본문에 영향이 있을 것이 있었나 — 빌드 산출물 폭주로 넘친 것까지 본문 전체 sync 를
+        // 부르지 않게 버리는 순간 거른다. 필터(검색 폴더·허용 확장자)는 설정을 읽은 뒤 채운다 — 그 전엔 다 본다
+        let content_overflow = Arc::new(AtomicBool::new(false));
+        let event_content_overflow = content_overflow.clone();
+        let content_filter: Arc<Mutex<Option<ContentFilter>>> = Arc::new(Mutex::new(None));
+        let event_content_filter = content_filter.clone();
         let watcher =
             match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 let Ok(event) = res else {
@@ -230,8 +250,20 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
                 } else {
                     return;
                 };
-                if let Err(TrySendError::Full(_)) = event_tx.try_send(msg) {
+                if let Err(TrySendError::Full(msg)) = event_tx.try_send(msg) {
                     event_overflow.store(true, Ordering::Relaxed);
+                    let content = match &msg {
+                        Msg::Paths(paths) => {
+                            let filter = event_content_filter
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            filter.as_ref().is_none_or(|f| f.affects_any(paths))
+                        }
+                        _ => true,
+                    };
+                    if content {
+                        event_content_overflow.store(true, Ordering::Relaxed);
+                    }
                 }
             }) {
                 Ok(w) => w,
@@ -269,6 +301,13 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
         let mut last_recheck = Instant::now();
         let mut content_allowed = kmd_core::content_index::allowed_extensions(&config.launcher);
         let mut content_roots = config.launcher.effective_search_paths();
+        let publish_filter = |roots: &[PathBuf], allowed: &HashSet<String>| {
+            *content_filter.lock().unwrap_or_else(|e| e.into_inner()) = Some(ContentFilter {
+                roots: roots.to_vec(),
+                allowed: allowed.clone(),
+            });
+        };
+        publish_filter(&content_roots, &content_allowed);
 
         loop {
             if shutdown.load(Ordering::Relaxed) {
@@ -316,7 +355,8 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
             }
             if overflow.swap(false, Ordering::Relaxed) {
                 tracing::info!("파일 감시 대기열 넘침 — 다시 훑는다");
-                on_event(&mut file_dirty, true, true);
+                let content = content_overflow.swap(false, Ordering::Relaxed);
+                on_event(&mut file_dirty, true, content);
             }
 
             if last_config_load.elapsed() >= CONFIG_RELOAD {
@@ -326,6 +366,7 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
                 config = fresh;
                 content_allowed = kmd_core::content_index::allowed_extensions(&config.launcher);
                 content_roots = config.launcher.effective_search_paths();
+                publish_filter(&content_roots, &content_allowed);
                 if rewatch {
                     set_roots(&roots, &config);
                 }

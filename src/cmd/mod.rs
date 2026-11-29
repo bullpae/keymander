@@ -64,20 +64,69 @@ pub fn create_search_engine(config: &kmd_core::Config) -> kmd_core::SearchEngine
 }
 
 /// `$EDITOR` 값으로 편집기 명령을 만든다. `code --wait` 처럼 인자가 붙은 값이 흔하다 — 통째로
-/// 실행 파일 이름으로 쓰면 찾지 못한다. 값 전체가 있는 파일이면(공백 든 Windows 경로) 그대로 쓴다.
+/// 실행 파일 이름으로 쓰면 찾지 못한다. 값 전체가 있는 파일이면(공백 든 Windows 경로) 그대로 쓰고,
+/// 따옴표로 묶은 부분(`"C:\Program Files\Notepad++\notepad++.exe" -multiInst`)은 한 덩어리로 본다.
 pub fn editor_command(editor: &str) -> std::process::Command {
     let editor = editor.trim();
     if std::path::Path::new(editor).is_file() {
         return std::process::Command::new(editor);
     }
-    let mut parts = editor.split_whitespace();
-    let mut cmd = std::process::Command::new(parts.next().unwrap_or(editor));
+    let parts = split_command_line(editor);
+    let mut parts = parts.into_iter();
+    let mut cmd = std::process::Command::new(parts.next().unwrap_or_else(|| editor.to_string()));
     cmd.args(parts);
     cmd
 }
 
+/// 공백으로 나누되 `"…"`·`'…'` 안의 공백은 지킨다. 역슬래시는 그대로 둔다 — Windows 경로 구분자다
+fn split_command_line(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    for c in s.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => cur.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                started = true;
+            }
+            None if c.is_whitespace() => {
+                if started {
+                    out.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            None => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        out.push(cur);
+    }
+    out
+}
+
 #[cfg(test)]
 mod editor_tests {
+    #[test]
+    fn 따옴표로_묶은_경로는_한_덩어리다() {
+        let cmd = super::editor_command(r#""C:\Program Files\Notepad++\notepad++.exe" -multiInst"#);
+        assert_eq!(
+            cmd.get_program(),
+            r"C:\Program Files\Notepad++\notepad++.exe"
+        );
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["-multiInst"]);
+        assert_eq!(
+            super::split_command_line("vim  -c 'set nu'"),
+            ["vim", "-c", "set nu"]
+        );
+    }
+
     #[test]
     fn 인자가_붙은_편집기를_나눈다() {
         let cmd = super::editor_command("code --wait");
