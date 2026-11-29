@@ -66,6 +66,8 @@ static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 static CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(50);
 /// 항목 수명(초). 0 = 만료 없음. spawn_watcher에서 설정 (`clipboard.expire_minutes`).
 static EXPIRE_SECS: AtomicU64 = AtomicU64::new(0);
+/// 감시 스레드가 만료 항목을 버리는 주기
+const PRUNE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// 수명이 지난 항목을 버린다. 읽기·쓰기 전에 매번 부른다 — 타이머 스레드 없이도
 /// 만료된 항목이 런처 목록이나 `clip:N` 으로 나가지 않는다.
@@ -255,8 +257,14 @@ pub fn spawn_watcher(enabled: bool, history_size: usize, expire_minutes: u64) {
             CAP.load(Ordering::Relaxed)
         );
 
+        let mut last_prune = std::time::Instant::now();
         loop {
             std::thread::sleep(POLL_INTERVAL);
+            // 만료된 항목을 꺼낼 때만이 아니라 주기적으로도 버린다 — 아무도 안 열면 비밀번호가 메모리에 남았다
+            if last_prune.elapsed() >= PRUNE_INTERVAL {
+                last_prune = std::time::Instant::now();
+                drop(live_history());
+            }
             let generation = platform::change_count();
             if !watch_gate(
                 SUPPRESS_CAPTURE.load(Ordering::Relaxed),

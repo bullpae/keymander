@@ -12,6 +12,10 @@ use super::{
     UnmappedBehavior, VKey,
 };
 
+/// up 없이 같은 키 down 이 이보다 늦게 오면 새로 누른 것으로 본다 — 오토리피트 첫 지연은 OS 설정 최대가
+/// 약 2초(macOS 1.8초·Windows 1초)이고, 이어지는 반복은 수십 ms 간격이다
+const HELD_STALE_MS: u32 = 2_500;
+
 /// 훅을 잃거나 멈출 때 어댑터가 실행할 정리 — [`EngineState::on_hook_lost`] 참조.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HookLossCleanup {
@@ -257,6 +261,10 @@ pub struct EngineState {
     /// 현재 눌려 있는 마우스 바인딩 키 → 바인딩. 레이어 트리거 해제 시 전체 정지,
     /// 그리고 레이어 밖에서 온 key-up도 해제로 바꾸는 데 쓴다([`Self::step_held_mouse_release`]).
     mouse_keys_held: HashMap<VKey, MouseBind>,
+    /// 키마다 마지막 down 시각(그 뒤 up 이 없었을 때만) — 오토리피트인지 새로 누른 것인지 가른다
+    last_down_tick: HashMap<VKey, u32>,
+    /// 지금 처리 중인 down 이 새로 누른 것인가 (up 없이 [`HELD_STALE_MS`] 안에 온 down 이면 오토리피트)
+    fresh_press: bool,
     /// 손버릇 통계 — `config.stats` 가 켜졌을 때만 센다
     stats: KeyStats,
 }
@@ -287,6 +295,8 @@ impl EngineState {
             tap_hold_down_tick: 0,
             tap_hold_engaged: false,
             mouse_keys_held: HashMap::new(),
+            last_down_tick: HashMap::new(),
+            fresh_press: false,
             stats: KeyStats::default(),
         }
     }
@@ -318,6 +328,7 @@ impl EngineState {
         self.active_tap_hold = None;
         self.tap_hold_engaged = false;
         self.mouse_keys_held.clear();
+        self.last_down_tick.clear();
         // 버려진 지연 Launch 의 시작 시각이 남으면 다음 Launch 대기가 전부 "2초+" 로 잡힌다
         self.stats.launch_down = None;
     }
@@ -588,6 +599,7 @@ impl EngineState {
         // 수정자 물리 상태는 어떤 단계보다 먼저 갱신한다 — 아래 모든 판정이
         // `modifiers_held`를 본다.
         self.track_modifier_state(vkey, is_down);
+        self.fresh_press = self.note_press(vkey, is_down, tick);
 
         // **이 순서가 곧 의미다.** 한 칸만 어긋나도 특정 조합에서만 조용히
         // 다르게 동작한다. 순서를 바꾸려면 `process_key_동작_스냅샷` 테스트가
@@ -709,6 +721,19 @@ impl EngineState {
         None
     }
 
+    /// down 이 새로 누른 것인지 — 같은 키의 직전 down 뒤 up 이 없었고 [`HELD_STALE_MS`] 안이면
+    /// 오토리피트다. 쥔 키로 남은 상태(orphan·마우스 키)의 up 을 놓쳤을 때(macOS 보안 입력이 그 사이
+    /// 포커스를 가져감 등) 다음에 새로 누른 키를 오토리피트로 보고 삼키지 않게 쓴다.
+    fn note_press(&mut self, vkey: VKey, is_down: bool, tick: u32) -> bool {
+        if !is_down {
+            self.last_down_tick.remove(&vkey);
+            return false;
+        }
+        self.last_down_tick
+            .insert(vkey, tick)
+            .is_none_or(|prev| tick.wrapping_sub(prev) > HELD_STALE_MS)
+    }
+
     /// 트리거를 먼저 뗀 뒤 남은 레이어 키의 누출을 막는다.
     ///
     /// `None`이면 다음 단계로 넘어간다 — 반환 순서가 곧 우선순위다
@@ -720,6 +745,10 @@ impl EngineState {
         if self.orphaned_layer_keys.contains(&vkey) {
             if is_up {
                 self.orphaned_layer_keys.remove(&vkey);
+            } else if self.fresh_press {
+                // up 을 놓친 채 남은 것 — 새로 누른 키는 평소대로 처리한다
+                self.orphaned_layer_keys.remove(&vkey);
+                return None;
             }
             return Some(KeyDecision::Suppress);
         }
@@ -918,9 +947,20 @@ impl EngineState {
                 return Some(KeyDecision::MouseRelease(mb));
             }
         } else if self.mouse_keys_held.contains_key(&vkey) {
+            if self.fresh_press && self.active_layer.is_none() {
+                // up 을 놓쳐 남은 마우스 키를 레이어 밖에서 새로 눌렀다 — 움직임을 멈추고 상태를 비운다.
+                // 레이어 안이면 아래 레이어 매핑이 다시 건다
+                let mb = self
+                    .mouse_keys_held
+                    .remove(&vkey)
+                    .expect("contains_key 로 확인");
+                return Some(KeyDecision::MouseRelease(mb));
+            }
             // 아직 쥔 마우스 키의 오토리피트 — 레이어가 꺼진 뒤(지연 Launch 로 트리거를 뗐을 때)에도
             // 맨키로 새지 않게 막는다. up 에서 위 분기가 해제한다.
-            return Some(KeyDecision::Suppress);
+            if !self.fresh_press {
+                return Some(KeyDecision::Suppress);
+            }
         }
         None
     }
@@ -1016,8 +1056,8 @@ impl EngineState {
                 // 마우스 바인딩은 상태형 — down=시작/버튼다운, up=정지/버튼업
                 if let BindAction::Mouse(mb) = action {
                     if is_down {
-                        if self.mouse_keys_held.contains_key(&vkey) {
-                            // OS 오토리피트 — 이미 활성
+                        if self.mouse_keys_held.contains_key(&vkey) && !self.fresh_press {
+                            // OS 오토리피트 — 이미 활성 (up 을 놓친 뒤 새로 눌렀으면 다시 건다)
                             return Some(KeyDecision::Suppress);
                         }
                         self.layer_key_used = true;
@@ -2777,6 +2817,44 @@ mod tests {
         assert!(matches!(
             e.process_key(VKey::W, true, 1300),
             KeyDecision::PassThrough
+        ));
+    }
+
+    #[test]
+    fn up_을_놓친_레이어_키도_새로_누르면_삼키지_않는다() {
+        // 트리거를 먼저 떼 orphan 이 된 W 의 up 을 놓쳤다(보안 입력 등) — 한참 뒤 새로 누른 W 는 글자다
+        let mut e = EngineState::new(mouse_layer_config());
+        e.process_key(VKey::RAlt, true, 1000);
+        e.process_key(VKey::W, true, 1050);
+        assert!(matches!(
+            e.process_key(VKey::RAlt, false, 1200),
+            KeyDecision::MouseStopAll
+        ));
+        // 오토리피트 간격이면 여전히 orphan
+        assert!(matches!(
+            e.process_key(VKey::W, true, 1230),
+            KeyDecision::Suppress
+        ));
+        // up 없이 오래 뒤의 down — 새로 누른 것
+        assert!(matches!(
+            e.process_key(VKey::W, true, 10_000),
+            KeyDecision::PassThrough
+        ));
+
+        // 레이어 안에서 쥔 마우스 키의 up 을 놓친 뒤 다시 누르면 다시 건다
+        let mut e = EngineState::new(mouse_layer_config());
+        e.process_key(VKey::RAlt, true, 1000);
+        assert!(matches!(
+            e.process_key(VKey::D, true, 1050),
+            KeyDecision::MouseEngage(MouseBind::MoveRight)
+        ));
+        assert!(matches!(
+            e.process_key(VKey::D, true, 1100),
+            KeyDecision::Suppress
+        ));
+        assert!(matches!(
+            e.process_key(VKey::D, true, 9_000),
+            KeyDecision::MouseEngage(MouseBind::MoveRight)
         ));
     }
 

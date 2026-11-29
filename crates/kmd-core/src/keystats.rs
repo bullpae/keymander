@@ -631,8 +631,11 @@ impl Snapshot {
             let parsed = std::fs::read_to_string(&f)
                 .map_err(|e| e.to_string())
                 .and_then(|s| serde_json::from_str::<Snapshot>(&s).map_err(|e| e.to_string()));
+            let modified = std::fs::metadata(&f)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
             match parsed {
-                Ok(s) if s.version == SNAPSHOT_VERSION => ok.push(s),
+                Ok(s) if s.version == SNAPSHOT_VERSION => ok.push((s, modified)),
                 Ok(s) => bad.push((f, format!("모르는 버전 {}", s.version))),
                 Err(e) => bad.push((f, e)),
             }
@@ -643,21 +646,28 @@ impl Snapshot {
 
 /// 같은 기기(id)의 스냅숏이 여럿이면 가장 최근에 내보낸 것 하나만 남긴다 — 호스트 이름이 바뀌어
 /// 옛 파일이 남았거나 동기화 도구가 충돌 사본(`… (1).json`)을 만들면 같은 기기가 두 번 합산됐다.
-/// id 가 없는 옛 스냅숏은 가를 수 없으니 그대로 둔다. 같은 날이면 뒤에 읽은(이름순) 것을 쓴다.
-fn dedupe_devices(snaps: Vec<Snapshot>) -> Vec<Snapshot> {
-    let mut out: Vec<Snapshot> = Vec::with_capacity(snaps.len());
-    for s in snaps {
+/// 최근은 내보낸 날, 같은 날이면 파일 수정 시각으로 가린다. id 가 없는 옛 스냅숏은 가를 수 없으니 그대로.
+///
+/// 단 이름이 다른 두 스냅숏이 같은 날 내보내졌으면 둘 다 살아 있는 기기다 — 데이터 폴더를 통째로
+/// 새 컴퓨터에 옮겨 id 가 같아진 경우. 이름을 바꾼 기기라면 옛 이름 파일은 더는 갱신되지 않아
+/// 다음 날부터 하나로 합쳐진다.
+fn dedupe_devices(snaps: Vec<(Snapshot, std::time::SystemTime)>) -> Vec<Snapshot> {
+    let mut out: Vec<(Snapshot, std::time::SystemTime)> = Vec::with_capacity(snaps.len());
+    for (s, modified) in snaps {
         if !s.id.is_empty() {
-            if let Some(prev) = out.iter_mut().find(|p| p.id == s.id) {
-                if s.exported >= prev.exported {
-                    *prev = s;
+            let same_device = out
+                .iter_mut()
+                .find(|(p, _)| p.id == s.id && (p.device == s.device || p.exported != s.exported));
+            if let Some(prev) = same_device {
+                if (&s.exported, modified) >= (&prev.0.exported, prev.1) {
+                    *prev = (s, modified);
                 }
                 continue;
             }
         }
-        out.push(s);
+        out.push((s, modified));
     }
-    out
+    out.into_iter().map(|(s, _)| s).collect()
 }
 
 /// `[launcher.keymap] stats_sync` 폴더 (`~` 를 풀어서)
@@ -1388,9 +1398,31 @@ mod tests {
         let mut other = snap("win", "windows", &[], &km);
         other.id = "zzz".into();
         let legacy = snap("legacy", "linux", &[], &km); // id 없음 — 가를 수 없어 그대로
-        let out = dedupe_devices(vec![new.clone(), other, old, legacy]);
+        let t = std::time::UNIX_EPOCH;
+        let out = dedupe_devices(vec![(new.clone(), t), (other, t), (old, t), (legacy, t)]);
         let devices: Vec<&str> = out.iter().map(|s| s.device.as_str()).collect();
         assert_eq!(devices, ["new-name", "win", "legacy"]);
+    }
+
+    #[test]
+    fn 같은_날_충돌_사본은_나중에_고친_파일을_쓰고_옮긴_데이터_폴더는_둘_다_센다() {
+        let km = keymap();
+        let t0 = std::time::UNIX_EPOCH;
+        let t1 = t0 + std::time::Duration::from_secs(60);
+        let mut a = snap("mac", "macos", &[("2026-10-24", "move:nav:H", 9)], &km);
+        a.id = "abc".into();
+        let mut a_copy = snap("mac", "macos", &[("2026-10-24", "move:nav:H", 3)], &km);
+        a_copy.id = "abc".into();
+        // 이름순으로 뒤에 읽혀도 더 오래된 사본은 이기지 못한다
+        let out = dedupe_devices(vec![(a.clone(), t1), (a_copy, t0)]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].rows[0].2, 9);
+
+        // 데이터 폴더를 복사해 id 가 같은 두 기기 — 같은 날 다른 이름이면 둘 다
+        let mut b = snap("new-mac", "macos", &[], &km);
+        b.id = "abc".into();
+        let out = dedupe_devices(vec![(a, t0), (b, t0)]);
+        assert_eq!(out.len(), 2);
     }
 
     #[test]

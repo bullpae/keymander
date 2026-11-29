@@ -621,12 +621,17 @@ impl NoteStore {
 
     pub fn restore(&self, id: &str) -> Result<(), String> {
         let path = self.file_path(id)?;
-        if path.exists() {
-            // 그새 같은 이름의 메모가 생겼다 — 덮지 않는다
-            return Err("같은 이름의 메모가 있어 되살리지 않았습니다".to_string());
+        // 그새 같은 이름의 메모가 생겼으면 덮지 않는다 — 확인과 옮기기 사이에 생긴 것까지
+        match crate::fsutil::rename_no_replace(
+            &self.dir.join(TRASH_DIR).join(format!("{id}.md")),
+            &path,
+        ) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err("같은 이름의 메모가 있어 되살리지 않았습니다".to_string())
+            }
+            Err(e) => Err(format!("메모 복원 실패: {e}")),
         }
-        std::fs::rename(self.dir.join(TRASH_DIR).join(format!("{id}.md")), path)
-            .map_err(|e| format!("메모 복원 실패: {e}"))
     }
 
     /// 메모를 다른 폴더로 옮긴다 (폴더를 바꿀 때). 같은 이름이 이미 있으면 그대로 둔다.
@@ -1682,8 +1687,9 @@ mod tests {
         // 캐시 파일이 없어도 메모리 것을 쓴다
         std::fs::remove_file(d.path().join(CACHE_FILE)).unwrap();
         let path = store.file_path(&a).unwrap();
-        filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1000, 0)).unwrap();
         std::fs::write(&path, "고침\n".as_bytes()).unwrap();
+        // 쓴 뒤에 시각을 바꾼다 — 같은 크기로 같은 시각 틱(Linux 는 수 ms 단위)에 쓰면 캐시와 구별이 안 된다
+        filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1000, 0)).unwrap();
         let notes = store.load_cached(&mut mem).unwrap();
         assert_eq!(notes[0].body, "고침");
         std::fs::remove_file(&path).unwrap();
