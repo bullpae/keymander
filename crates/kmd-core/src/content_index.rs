@@ -1237,6 +1237,7 @@ mod tests {
     #[test]
     fn 읽기_실패는_기존_인덱스를_보존한다() {
         let dir = tempfile::tempdir().unwrap();
+        #[cfg_attr(not(unix), allow(unused_variables))]
         let p = write_file(dir.path(), "locked.md", b"original body keep");
         let db = Database::open_in_memory().unwrap();
         let launcher = test_launcher(dir.path());
