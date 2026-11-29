@@ -12,7 +12,7 @@
 //! 파일명 인덱스와 그대로 공유한다 (범위 개념이 둘로 갈라지지 않게).
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::config::LauncherConfig;
@@ -179,10 +179,17 @@ pub fn allowed_extensions(launcher: &LauncherConfig) -> HashSet<String> {
 }
 
 /// 파일 감시 이벤트 경로가 본문 인덱스를 바꿀 수 있는지 — 아니면 동기화를 건너뛴다.
-/// 허용 확장자 파일, 또는 확장자 없는 경로(폴더 이름 바꾸기·지우기일 수 있다)만 본다.
-/// 숨김 경로(`.git` 등)는 본문 인덱스가 원래 훑지 않으므로 거른다.
-pub fn may_affect_content(path: &Path, allowed: &HashSet<String>) -> bool {
-    if path.components().any(|c| {
+/// 허용 확장자 파일, 또는 폴더일 수 있는 경로(확장자 없음·지금 폴더임·`2026.11.29 회의`·`v1.2` 처럼
+/// 확장자 꼴이 아닌 점 이름 — 지운 폴더는 남은 게 없어 이름으로만 안다)를 본다.
+/// 숨김 경로(`.git` 등)는 본문 인덱스가 원래 훑지 않으므로 거른다 — 단 검색 폴더 자체가 숨김 폴더
+/// 아래(`~/.notes`)일 수 있으니 `roots` 아래 부분만 본다.
+pub fn may_affect_content(path: &Path, roots: &[PathBuf], allowed: &HashSet<String>) -> bool {
+    let below_root = roots
+        .iter()
+        .filter_map(|r| path.strip_prefix(r).ok())
+        .min_by_key(|rest| rest.components().count())
+        .unwrap_or(path);
+    if below_root.components().any(|c| {
         c.as_os_str()
             .to_str()
             .is_some_and(|s| s.starts_with('.') && s != "." && s != "..")
@@ -191,8 +198,16 @@ pub fn may_affect_content(path: &Path, allowed: &HashSet<String>) -> bool {
     }
     match path.extension().and_then(|e| e.to_str()) {
         None => true,
-        Some(ext) => allowed.contains(&ext.to_lowercase()),
+        Some(ext) if allowed.contains(&ext.to_lowercase()) => true,
+        Some(ext) => !looks_like_file_extension(ext) || path.is_dir(),
     }
+}
+
+/// `o`·`tmp`·`json` 같은 진짜 확장자 꼴인지 — 짧은 ASCII 영숫자이고 글자가 하나는 있다
+fn looks_like_file_extension(ext: &str) -> bool {
+    (1..=10).contains(&ext.len())
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        && ext.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
 /// 배치 트랜잭션 크기 — fsync 횟수를 줄인다.
@@ -791,24 +806,36 @@ mod tests {
     #[test]
     fn 본문_대상이_아닌_파일_변경은_sync_를_부르지_않는다() {
         let allowed: HashSet<String> = ["md", "pdf"].iter().map(|s| s.to_string()).collect();
-        assert!(may_affect_content(Path::new("/docs/회의록.md"), &allowed));
-        assert!(may_affect_content(Path::new("/docs/보고서.PDF"), &allowed));
+        let roots = [PathBuf::from("/docs"), PathBuf::from("/home/u/.notes")];
+        let affects = |p: &str| may_affect_content(Path::new(p), &roots, &allowed);
+        assert!(affects("/docs/회의록.md"));
+        assert!(affects("/docs/보고서.PDF"));
         // 확장자 없는 경로는 폴더일 수 있다 — 이름 바꾸기·지우기를 놓치지 않는다
-        assert!(may_affect_content(Path::new("/docs/2026"), &allowed));
-        assert!(!may_affect_content(
-            Path::new("/docs/build/app.o"),
-            &allowed
-        ));
-        assert!(!may_affect_content(
-            Path::new("/docs/~$보고서.tmp"),
-            &allowed
-        ));
+        assert!(affects("/docs/2026"));
+        // 점이 든 폴더 이름 — 확장자 꼴이 아니므로 폴더로 본다
+        assert!(affects("/docs/2026.11.29 회의"));
+        assert!(affects("/docs/v1.2"));
+        assert!(!affects("/docs/build/app.o"));
+        assert!(!affects("/docs/~$보고서.tmp"));
         // 숨김 경로는 본문 인덱스가 훑지 않는다 (.git 오브젝트는 확장자가 없다)
-        assert!(!may_affect_content(
-            Path::new("/src/kmd/.git/objects/ab/cdef01"),
+        assert!(!affects("/src/kmd/.git/objects/ab/cdef01"));
+        assert!(!affects("/docs/.DS_Store"));
+        // 검색 폴더 자체가 숨김 폴더 아래면 그 위 이름은 따지지 않는다
+        assert!(affects("/home/u/.notes/일지.md"));
+        assert!(!affects("/home/u/.notes/.trash/일지.md"));
+    }
+
+    #[test]
+    fn 점_이름이어도_지금_폴더면_본문에_영향이_있다() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("archive.old");
+        std::fs::create_dir(&folder).unwrap();
+        let allowed: HashSet<String> = ["md"].iter().map(|s| s.to_string()).collect();
+        assert!(may_affect_content(
+            &folder,
+            &[dir.path().to_path_buf()],
             &allowed
         ));
-        assert!(!may_affect_content(Path::new("/docs/.DS_Store"), &allowed));
     }
     use std::io::Write;
 

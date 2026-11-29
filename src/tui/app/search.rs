@@ -88,9 +88,9 @@ pub(super) fn update_search(
         QueryPrefix::ContentSearch => handle_content_search(&query, state, db),
         // 클립보드 히스토리는 데몬+데스크톱 기능이다 (TUI는 상주 감시가 없음).
         // TUI에서는 일반 검색으로 흘려보낸다.
-        QueryPrefix::Clipboard => handle_main_search(&query, state, engine),
+        QueryPrefix::Clipboard => handle_main_search(&query, state, engine, false),
         QueryPrefix::Route => handle_route_query(&query, state),
-        QueryPrefix::General => handle_main_search(&query, state, engine),
+        QueryPrefix::General => handle_main_search(&query, state, engine, true),
     }
 }
 
@@ -319,7 +319,13 @@ fn handle_shell_query(query: &str, state: &mut AppState) {
 }
 
 /// 일반 검색 — 순위 파이프라인은 kmd-core 공용(데스크톱·CLI와 같은 결과), 여기서는 그리기만.
-fn handle_main_search(query: &str, state: &mut AppState, engine: &mut SearchEngine) {
+/// `suggestions` 는 일반 질의만 — `;foo` 에 `Google: ;foo` 같은 웹 제안을 띄우지 않는다.
+fn handle_main_search(
+    query: &str,
+    state: &mut AppState,
+    engine: &mut SearchEngine,
+    suggestions: bool,
+) {
     let ctx = kmd_core::launcher::RankCtx {
         launcher: &state.config.launcher,
         file_index: state.file_index.as_ref(),
@@ -327,7 +333,7 @@ fn handle_main_search(query: &str, state: &mut AppState, engine: &mut SearchEngi
         frecency: &state.frecency,
         use_emoji: state.use_emoji,
         limit: SEARCH_RESULT_LIMIT,
-        suggestions: true,
+        suggestions,
     };
     let outcome = kmd_core::launcher::rank_general(engine, query, &ctx);
     state.results = outcome.results;

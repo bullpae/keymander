@@ -761,6 +761,13 @@ fn process_request(
                     message: "LLM 오토파일럿은 https 주소만 엽니다".into(),
                 };
             }
+            // 자동 입력은 Windows 만 된다 — 다른 OS 에서 Ok 를 돌려주면 런처가 위임된 줄 알고
+            // 자동화 대상 서비스를 하나도 열지 않았다. 거절해야 URL 폴백이 돈다
+            if !cfg!(windows) {
+                return Response::Error {
+                    message: "LLM 오토파일럿은 Windows 에서만 지원됩니다".into(),
+                };
+            }
             let n = jobs.len();
             crate::autopilot::run_autopilot(jobs);
             Response::Ok {
@@ -956,6 +963,8 @@ pub(crate) fn load_config() -> Config {
             if let Ok(mut g) = CONFIG_LOAD_ERROR.lock() {
                 *g = None;
             }
+            // 30초마다 다시 읽는 길에 실어 만료 시간 변경이 데몬 재시작 없이 반영되게 한다
+            crate::clipboard::set_expire_minutes(config.clipboard.expire_minutes);
             // 알림·감시 스레드가 30초마다 다시 읽는다 — info 로 두면 로그의 대부분이 이 줄이다.
             // 시작할 때 한 번은 `run_server` 가 info 로 남긴다.
             tracing::debug!("설정 로드 완료: {}", config_dir.display());

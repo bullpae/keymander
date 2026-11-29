@@ -166,6 +166,11 @@ impl App {
     pub(super) fn launch_selected(&mut self) -> Task<Message> {
         use kmd_core::activation::Activation;
 
+        // 데몬에 LLM 요청을 보내는 중 — 답이 올 때까지 Enter 를 더 받지 않는다
+        if self.llm_in_flight {
+            return Task::none();
+        }
+
         // 이어서 질문: `@@ <프롬프트>` → 데몬이 기억한 LLM 창들에 전달 (열 URL 없음)
         if let Some(followup) = web::parse_llm_followup(&self.query) {
             return self.send_llm_followup(&followup);
@@ -278,7 +283,8 @@ impl App {
             // 계산기·이모지 결과: 값을 클립보드에 복사 후 종료.
             // (core의 action::execute는 이 둘을 Launched로만 돌려준다 — 클립보드는
             // UI의 몫이라 여기서 처리한다.) 복사에 실패하면 창을 닫지 않는다.
-            Activation::Copy(text) if text.is_empty() => exit_launcher(),
+            // 복사할 값이 없으면(계산식 오류 `1+`) 창과 질의를 그대로 둔다 — 고쳐 치게 (TUI 와 같음)
+            Activation::Copy(text) if text.is_empty() => Task::none(),
             Activation::Copy(text) => self.copy_then_exit(&text),
             Activation::Web => {
                 // LLM 실행(@gpt/@llm) — 오토파일럿 또는 URL 폴백으로 라우팅

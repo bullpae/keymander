@@ -160,7 +160,7 @@ impl App {
     ///   나머지(perplexity/grok)는 여기서 URL로 연다.
     /// - 아니면 폴백: 전 서비스 URL을 열고, 붙여넣기형(gemini)이 있으면 프롬프트를
     ///   클립보드에 담아 수동 붙여넣기를 돕는다 (현행 동작).
-    pub(super) fn try_llm_launch(&self) -> Option<Task<Message>> {
+    pub(super) fn try_llm_launch(&mut self) -> Option<Task<Message>> {
         // 무엇을 열고 무엇을 붙여넣을지는 core가 정한다 (TUI와 공유)
         let launch = kmd_core::launcher::llm_launch(&self.query, &self.runtime_config.launcher)?;
         let kmd_core::launcher::LlmLaunch {
@@ -181,11 +181,15 @@ impl App {
                 paste,
             };
             // IPC 는 데몬이 바쁘면 타임아웃까지 기다린다 — UI 스레드에서 부르면 그동안 창이 언다
+            self.begin_llm_request();
             return Some(Task::future(async move {
                 let result = tokio::task::spawn_blocking(move || {
-                    kmd_core::ipc::send_request_result(&req)
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
+                    // 데몬의 거절(Error 응답)도 실패로 — 예전엔 성공으로 쳐서 폴백 없이 아무것도 안 열렸다
+                    match kmd_core::ipc::send_request_result(&req) {
+                        Ok(kmd_core::ipc::Response::Error { message }) => Err(message),
+                        Ok(_) => Ok(()),
+                        Err(e) => Err(e.to_string()),
+                    }
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
@@ -212,6 +216,7 @@ impl App {
         result: Result<(), String>,
         fallback: LlmFallback,
     ) -> Task<Message> {
+        self.llm_in_flight = false;
         match result {
             Ok(()) => {
                 // 자동화 불필요 서비스만 여기서 직접 연다
@@ -237,7 +242,7 @@ impl App {
 
     /// `@@ <프롬프트>` 이어서 질문 — 데몬에 위임. 열 URL이 없으므로 폴백이 없다 —
     /// 데몬 미실행·세션 없음이면 창을 닫지 않고 상태 줄에 알린다
-    pub(super) fn send_llm_followup(&self, prompt: &str) -> Task<Message> {
+    pub(super) fn send_llm_followup(&mut self, prompt: &str) -> Task<Message> {
         let final_prompt = kmd_core::prompt::apply_template(
             &self.runtime_config.launcher.prompt_templates,
             prompt,
@@ -245,6 +250,7 @@ impl App {
         let req = kmd_core::ipc::Request::LlmFollowup {
             prompt: final_prompt,
         };
+        self.begin_llm_request();
         Task::future(async move {
             let result = tokio::task::spawn_blocking(move || {
                 match kmd_core::ipc::send_request_result(&req) {
@@ -260,7 +266,14 @@ impl App {
         })
     }
 
+    /// 데몬 응답을 기다리는 동안 두 번째 Enter 를 막고 기다리는 중임을 보여 준다
+    fn begin_llm_request(&mut self) {
+        self.llm_in_flight = true;
+        self.status_message = Some("LLM 요청 보내는 중…".to_string());
+    }
+
     pub(super) fn finish_llm_followup(&mut self, result: Result<String, String>) -> Task<Message> {
+        self.llm_in_flight = false;
         match result {
             Ok(message) => {
                 if !message.is_empty() {

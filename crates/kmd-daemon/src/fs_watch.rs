@@ -47,9 +47,11 @@ const QUEUE: usize = 1024;
 static FULLY_WATCHED: AtomicBool = AtomicBool::new(false);
 
 /// 파일 검색 색인을 감시가 다 맡고 있는가 — 데몬의 5분 폴더 시각 대조는 감시와 겹치므로 이때는 드물게
-/// 돈다. Linux(파일 검색만으로는 감시 안 함)·exFAT·네트워크 볼륨·감시 실패·꺼진 볼륨이 하나라도 있으면 false
+/// 돈다. Linux(파일 검색만으로는 감시 안 함)·exFAT·네트워크 볼륨·감시 실패·꺼진 볼륨이 하나라도 있으면 false.
+/// Windows 는 늘 false — notify 가 ReadDirectoryChangesW 버퍼 넘침(ERROR_NOTIFY_ENUM_DIR)을 Rescan 으로
+/// 알리지 않고 감시를 조용히 풀어 버려, 놓친 변경을 잡을 길이 5분 대조뿐이다
 pub(crate) fn fully_watched() -> bool {
-    FULLY_WATCHED.load(Ordering::Relaxed)
+    !cfg!(windows) && FULLY_WATCHED.load(Ordering::Relaxed)
 }
 
 pub(crate) enum Msg {
@@ -266,6 +268,7 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
         let mut last_config_load = Instant::now();
         let mut last_recheck = Instant::now();
         let mut content_allowed = kmd_core::content_index::allowed_extensions(&config.launcher);
+        let mut content_roots = config.launcher.effective_search_paths();
 
         loop {
             if shutdown.load(Ordering::Relaxed) {
@@ -291,7 +294,11 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
                         // 본문 대상이 아닌 파일(캐시·빌드 산출물·.git)만 바뀌었으면 본문 sync 는 건너뛴다
                         let content = paths.iter().any(|p| {
                             dirty_dir(p, &own).is_some()
-                                && kmd_core::content_index::may_affect_content(p, &content_allowed)
+                                && kmd_core::content_index::may_affect_content(
+                                    p,
+                                    &content_roots,
+                                    &content_allowed,
+                                )
                         });
                         on_event(&mut file_dirty, false, content);
                         file_dirty.extend(dirs);
@@ -318,6 +325,7 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
                 let rewatch = watch_paths(&fresh) != watch_paths(&config);
                 config = fresh;
                 content_allowed = kmd_core::content_index::allowed_extensions(&config.launcher);
+                content_roots = config.launcher.effective_search_paths();
                 if rewatch {
                     set_roots(&roots, &config);
                 }
@@ -325,9 +333,9 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
             if last_recheck.elapsed() >= RECHECK {
                 last_recheck = Instant::now();
                 // 다시 마운트된 검색 폴더 — 꺼져 있던 동안의 변경은 이벤트가 없으니 훑는다
+                // 본문도 같이 — 꺼져 있던 사이 바뀐 문서가 있다 (Windows VolumeArrived 와 같게)
                 if recheck(&roots) {
-                    file_rescan = true;
-                    file_first_event = Instant::now();
+                    on_event(&mut file_dirty, true, true);
                 }
             }
 

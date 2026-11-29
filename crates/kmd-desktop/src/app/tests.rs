@@ -1857,3 +1857,26 @@ fn 같은_질의_재검색은_고른_항목을_지킨다() {
     let _ = app.update(Message::QueryChanged("report-".to_string()));
     assert_eq!(app.selected, 0);
 }
+
+#[test]
+fn 고르지_않은_첫_줄은_재검색에서_따라가지_않는다() {
+    // 기본 선택(0)은 사용자가 고른 게 아니다 — 재검색으로 첫 줄이 바뀌면 새 첫 줄을 고른다
+    let mut app = make_test_app();
+    app.engine
+        .load(vec![korean_item("report-a"), korean_item("report-b")]);
+    let _ = app.update(Message::QueryChanged("report".to_string()));
+    assert_eq!(app.selected, 0);
+    let first = app.results[0].item.name.clone();
+    let mut reordered: Vec<_> = app.results.iter().map(|r| r.item.clone()).collect();
+    reordered.reverse();
+    app.commit_results(
+        reordered
+            .into_iter()
+            .map(|item| kmd_core::SearchResult { item, score: 1 })
+            .collect(),
+        kmd_core::SearchMode::Contains,
+        true,
+    );
+    assert_ne!(app.results[0].item.name, first);
+    assert_eq!(app.selected, 0);
+}
