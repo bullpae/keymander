@@ -94,7 +94,9 @@ impl App {
 
         // 같은 질의의 재검색(엔진 교체·파일 색인 갱신)이면 고른 항목을 지킨다 — 예전엔 ↓ 로 고른 뒤
         // Enter 직전에 뒤에서 결과가 바뀌면 첫 항목이 실행됐다
-        let keep = (self.committed_query == self.query)
+        // 사용자가 옮긴 선택(>0)만 — 기본 첫 줄까지 지키면 미완성 검색 때 맨 위였던 `:timer` 행이
+        // 진짜 결과가 온 뒤에도 따라가 선택돼, Enter 가 맨 위 앱 대신 명령을 실행했다
+        let keep = (self.committed_query == self.query && self.selected > 0)
             .then(|| self.results.get(self.selected))
             .flatten()
             .map(|r| (r.item.kind, r.item.path.clone(), r.item.name.clone()));

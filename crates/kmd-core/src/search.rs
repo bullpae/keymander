@@ -154,6 +154,9 @@ pub struct SearchEngine {
     fuzzy_wait: Duration,
     /// 마지막 퍼지 검색이 시간 안에 끝나지 않았다 — UI 는 잠시 뒤 같은 질의로 다시 묻는다
     pending: bool,
+    /// nucleo 에 마지막으로 넣은 패턴 — `reparse` 는 같은 글자여도 처음부터 다시 매기므로(Rescore)
+    /// 미완성 재검색마다 진행 중인 매칭을 버리고 새로 시작해, 항목이 아주 많으면 영영 끝나지 않았다
+    last_pattern: Option<String>,
 }
 
 /// UI 기본값 — 키 입력 한 번에 이보다 오래 멈추지 않는다
@@ -173,6 +176,7 @@ impl SearchEngine {
             kind_weights: KindWeights::default(),
             fuzzy_wait: FUZZY_WAIT_UI,
             pending: false,
+            last_pattern: None,
         }
     }
 
@@ -242,6 +246,7 @@ impl SearchEngine {
     /// push만 하면 리빌드마다 삭제된 항목이 fuzzy 결과에 남고 중복이 쌓인다.
     pub fn load(&mut self, items: Vec<IndexItem>) {
         self.nucleo.restart(true);
+        self.last_pattern = None;
         let injector = self.nucleo.injector();
         for item in &items {
             injector.push(item.clone(), |item, cols| {
@@ -317,9 +322,16 @@ impl SearchEngine {
 
     /// Fuzzy search using Nucleo
     fn search_fuzzy(&mut self, pattern: &str, limit: usize) -> Vec<SearchResult> {
-        self.nucleo
-            .pattern
-            .reparse(0, pattern, CaseMatching::Smart, Normalization::Never, false);
+        if self.last_pattern.as_deref() != Some(pattern) {
+            self.nucleo.pattern.reparse(
+                0,
+                pattern,
+                CaseMatching::Smart,
+                Normalization::Never,
+                false,
+            );
+            self.last_pattern = Some(pattern.to_string());
+        }
         // 매칭은 워커 스레드에서 돈다. tick 한 번(10ms)만 기다리면 항목이 많을 때
         // 끝나기 전에 스냅숏을 읽어, 결과가 비거나 **이전 질의의 결과**가 그대로 나왔다
         // (40만 개에서 `2` → 0건, 이어 `zzzz` → 이전 50건, docs/22 §2.2).

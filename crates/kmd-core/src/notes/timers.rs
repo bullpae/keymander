@@ -156,7 +156,7 @@ impl TimerStore {
     }
 
     fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> Result<T, String> {
-        let _lock = crate::fsutil::FileLock::acquire(&self.path.with_extension("lock"))
+        let _lock = crate::fsutil::FileLock::acquire(&self.path.with_extension("flock"))
             .map_err(|e| format!("타이머 {e}"))?;
         let mut state = Self::read(&self.path);
         let out = f(&mut state);
@@ -428,13 +428,11 @@ mod tests {
     }
 
     #[test]
-    fn 남은_잠금은_나이로_걷어_낸다() {
+    fn 죽은_프로세스가_남긴_잠금_파일은_막지_않는다() {
         let (d, s) = store();
-        let lock = d.path().join("timers.lock");
-        std::fs::write(&lock, "").unwrap();
-        filetime::set_file_mtime(&lock, filetime::FileTime::from_unix_time(1000, 0)).unwrap();
+        std::fs::write(d.path().join("timers.flock"), "").unwrap();
         s.add(Kind::Timer, "", 60, None, 0).unwrap();
-        assert!(!lock.exists());
+        assert_eq!(s.list().len(), 1);
     }
 
     fn timer(kind: Kind, label: &str, ends_ms: i64) -> Timer {

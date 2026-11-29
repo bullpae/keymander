@@ -288,7 +288,7 @@ impl SayStore {
     /// 문장·상태 파일을 읽고-고치고-쓰는 동안 잡는다 — 런처를 열 때의 "본 횟수" 기록과 연습 저장이
     /// 겹치면 한쪽 변경이 사라졌다
     pub(crate) fn lock(&self) -> Result<crate::fsutil::FileLock, String> {
-        crate::fsutil::FileLock::acquire(&self.dir.join("say.lock"))
+        crate::fsutil::FileLock::acquire(&self.dir.join("say.flock"))
             .map_err(|e| format!("입버릇 {e}"))
     }
 

@@ -83,7 +83,11 @@ fn tui_try_llm_launch(state: &mut AppState) -> bool {
         let req = kmd_core::ipc::Request::LlmAutopilot {
             jobs: plan.jobs.clone(),
         };
-        if kmd_core::ipc::send_request_result(&req).is_ok() {
+        // 데몬의 거절(Error 응답 — https 아님·Windows 아님)이면 URL 폴백으로
+        if matches!(
+            kmd_core::ipc::send_request_result(&req),
+            Ok(resp) if !matches!(resp, kmd_core::ipc::Response::Error { .. })
+        ) {
             for url in &plan.plain_urls {
                 let _ = action::open_url(url);
             }

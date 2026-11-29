@@ -214,55 +214,58 @@ pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> std::io::Result
     Ok(())
 }
 
-/// 다른 프로세스와 읽고-고치고-쓰기를 나누는 잠금 파일. 만들어 두는 동안만 잡히고, 프로세스가 죽어
-/// 남은 것은 나이(10초)로 걷어 낸다. 2초 안에 못 잡으면 오류. (타이머·입버릇 파일이 쓴다)
-pub(crate) struct FileLock(std::path::PathBuf);
+/// 다른 프로세스와 읽고-고치고-쓰기를 나누는 잠금 — OS 파일 잠금(flock/LockFileEx)이라 프로세스가
+/// 죽거나 스레드가 끝나지 못해도 OS 가 풀어 준다. 잠금 파일은 지우지 않는다 — 지우면 다른 대기자가 연
+/// 옛 파일과 새 파일이 따로 잠겨 둘이 함께 들어온다(예전 존재 기반 잠금은 Windows 에서 삭제 대기 중
+/// Access denied 로 실패했다). 2초 안에 못 잡으면 오류. (타이머·입버릇 파일이 쓴다)
+/// 이름은 `.flock` — 예전 판(`.lock`, 10초 지나면 지우고 다시 만듦)과 섞여도 서로를 지우지 않게.
+pub(crate) struct FileLock(#[allow(dead_code)] std::fs::File);
 
 impl FileLock {
     const WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-    const STALE: std::time::Duration = std::time::Duration::from_secs(10);
 
     pub(crate) fn acquire(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("폴더 만들기 실패: {e}"))?;
         }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(|e| format!("잠금 실패: {e}"))?;
         let started = std::time::Instant::now();
         loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-            {
-                Ok(_) => return Ok(Self(path.to_path_buf())),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
-                        .is_some_and(|age| age > Self::STALE);
-                    if stale {
-                        let _ = std::fs::remove_file(path);
-                    } else if started.elapsed() > Self::WAIT {
-                        return Err("파일이 잠겨 있습니다".to_string());
-                    } else {
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                    }
+            match file.try_lock() {
+                Ok(()) => return Ok(Self(file)),
+                Err(std::fs::TryLockError::WouldBlock) if started.elapsed() <= Self::WAIT => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                Err(e) => return Err(format!("잠금 실패: {e}")),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err("파일이 잠겨 있습니다".to_string());
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(format!("잠금 실패: {e}")),
             }
         }
-    }
-}
-
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 잠금은_잡은_동안만_막고_놓으면_풀린다() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.lock");
+        let held = FileLock::acquire(&path).unwrap();
+        let t = std::time::Instant::now();
+        assert!(FileLock::acquire(&path).is_err());
+        assert!(t.elapsed() >= FileLock::WAIT);
+        drop(held);
+        assert!(FileLock::acquire(&path).is_ok());
+    }
 
     #[test]
     fn 로그_파일은_본인만_읽고_크면_한_세대_밀어낸다() {

@@ -29,7 +29,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 /// 수집 상한 (텍스트 1건). 초과 시 수집하지 않는다.
 const MAX_ITEM_BYTES: usize = 1024 * 1024;
@@ -47,8 +47,9 @@ const RESTORE_DELAY: Duration = Duration::from_millis(300);
 struct ClipEntry {
     id: u64,
     text: String,
-    /// 마지막으로 복사된 시각 (만료 기준). 다시 복사하면 새로 잰다
-    at: Instant,
+    /// 마지막으로 복사된 시각 (만료 기준). 다시 복사하면 새로 잰다. 벽시계로 잰다 — `Instant` 는
+    /// macOS·Linux 에서 잠자는 동안 멈춰, 밤새 덮어 둔 노트북의 비밀번호가 만료되지 않았다
+    at: SystemTime,
 }
 
 /// 히스토리 링 버퍼. 맨 앞(index 0)이 최신.
@@ -68,18 +69,22 @@ static EXPIRE_SECS: AtomicU64 = AtomicU64::new(0);
 
 /// 수명이 지난 항목을 버린다. 읽기·쓰기 전에 매번 부른다 — 타이머 스레드 없이도
 /// 만료된 항목이 런처 목록이나 `clip:N` 으로 나가지 않는다.
-fn prune(h: &mut VecDeque<ClipEntry>, now: Instant) {
+fn prune(h: &mut VecDeque<ClipEntry>, now: SystemTime) {
     let secs = EXPIRE_SECS.load(Ordering::Relaxed);
     if secs > 0 {
         let life = Duration::from_secs(secs);
-        h.retain(|e| now.saturating_duration_since(e.at) < life);
+        // 시계가 거꾸로 간 만큼도 나이로 친다 — 수명보다 크게 돌아갔으면 얼마나 묵었는지 모르니 버린다
+        h.retain(|e| match now.duration_since(e.at) {
+            Ok(age) => age < life,
+            Err(back) => back.duration() < life,
+        });
     }
 }
 
 /// 만료 항목을 걸러 낸 히스토리
 fn live_history() -> Option<std::sync::MutexGuard<'static, VecDeque<ClipEntry>>> {
     let mut h = HISTORY.lock().ok()?;
-    prune(&mut h, Instant::now());
+    prune(&mut h, SystemTime::now());
     Some(h)
 }
 
@@ -102,7 +107,7 @@ fn record(text: String) {
         return;
     }
     let cap = CAP.load(Ordering::Relaxed).max(1);
-    let now = Instant::now();
+    let now = SystemTime::now();
     if let Ok(mut h) = HISTORY.lock() {
         prune(&mut h, now);
         // 같은 내용은 중복 생성 없이 맨 앞으로 이동 (dedupe) — ID는 유지한다.
@@ -205,11 +210,16 @@ fn watch_transition(state: &mut WatchState, generation: isize, read: WatchRead) 
     }
 }
 
+/// 항목 수명을 바꾼다 (설정 다시 읽을 때도 부른다). 0 = 만료 없음
+pub fn set_expire_minutes(expire_minutes: u64) {
+    EXPIRE_SECS.store(expire_minutes.saturating_mul(60), Ordering::Relaxed);
+}
+
 /// 클립보드 감시 스레드 시작 — 변화가 있을 때만 읽어 수집한다.
 /// `enabled`가 false면 아무것도 하지 않는다 (opt-in). 중복 호출은 무시.
 pub fn spawn_watcher(enabled: bool, history_size: usize, expire_minutes: u64) {
     CAP.store(history_size.clamp(1, 1000), Ordering::Relaxed);
-    EXPIRE_SECS.store(expire_minutes.saturating_mul(60), Ordering::Relaxed);
+    set_expire_minutes(expire_minutes);
     if !enabled {
         tracing::info!("클립보드 히스토리 수집: 비활성 (clipboard.history_enabled=false)");
         return;

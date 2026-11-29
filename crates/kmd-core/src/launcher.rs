@@ -96,14 +96,18 @@ pub fn rank_general(engine: &mut SearchEngine, query: &str, ctx: &RankCtx<'_>) -
     }
 
     // 미완성이면 빈 결과가 진짜가 아니다 — 완화 검색·웹 제안을 띄우지 않고 재검색을 기다린다
-    let pending = engine.is_pending();
+    let mut pending = engine.is_pending();
 
     // 한영 오타: 영문 자판으로 친 한글(`qhrhtj` → 보고서). 원래 질의가 그대로 든 결과가 없고,
     // 바꾼 질의는 그대로 든 결과가 있을 때만 위에 올린다 — 영어 질의를 가리지 않게.
     let mut notice = None;
+    // 바꿔 찾았으면 아래 "약한 매칭" 판정·웹 제안도 바꾼 질의로 — 원래 질의(`qhrhtj`)는 어떤 결과에도
+    // 그대로 들지 않으므로 그대로 두면 `Google: qhrhtj` 가 늘 끼었다
+    let mut effective = std::borrow::Cow::Borrowed(query);
     if !pending && !has_literal_match(&results, query) {
         if let Some(ko) = crate::hangul::qwerty_to_hangul(query) {
             let (ko_mode, ko_results) = ranked(engine, &ko, ctx);
+            pending |= engine.is_pending();
             if has_literal_match(&ko_results, &ko) {
                 let mut seen: std::collections::HashSet<String> =
                     ko_results.iter().map(|r| r.item.path.clone()).collect();
@@ -112,6 +116,7 @@ pub fn rank_general(engine: &mut SearchEngine, query: &str, ctx: &RankCtx<'_>) -
                 results.truncate(ctx.limit);
                 mode = ko_mode;
                 notice = Some(format!("한글로 바꿔 찾음: {ko}"));
+                effective = std::borrow::Cow::Owned(ko);
             }
         }
     }
@@ -135,12 +140,12 @@ pub fn rank_general(engine: &mut SearchEngine, query: &str, ctx: &RankCtx<'_>) -
         } else if results.is_empty() && !query.is_empty() {
             results = fallback_suggestions(query, ctx.launcher, ctx.use_emoji);
             mode = SearchMode::Contains;
-        } else if mode == SearchMode::Fuzzy && !math && !has_literal_match(&results, query) {
+        } else if mode == SearchMode::Fuzzy && !math && !has_literal_match(&results, &effective) {
             // 퍼지 결과만 있고 질의가 그대로 든 항목이 없으면 (`gmail` → 글자만 흩어져 걸린 앱들)
             // 결과가 비지 않아 웹 제안이 영영 안 나온다. 약어 매칭(`vsc` → Visual Studio Code)일
             // 수도 있으니 상위 몇 개는 그대로 두고 그 아래에 대체 제안을 끼운다.
             let at = results.len().min(WEAK_MATCH_KEEP_TOP);
-            let fallback = fallback_suggestions(query, ctx.launcher, ctx.use_emoji);
+            let fallback = fallback_suggestions(&effective, ctx.launcher, ctx.use_emoji);
             results.splice(at..at, fallback);
         }
 
@@ -166,6 +171,9 @@ pub fn rank_general(engine: &mut SearchEngine, query: &str, ctx: &RankCtx<'_>) -
             results.splice(0..0, pinned([hint]));
         }
     }
+
+    // 계산기·URL 행처럼 앞에 끼운 것까지 쳐서 상한을 지킨다 (`kmd search --limit N` 이 N+1 줄을 냈다)
+    results.truncate(ctx.limit);
 
     RankOutcome {
         results,
@@ -422,6 +430,12 @@ mod tests {
         let o = run(items.clone(), "zkzkdhxhr");
         assert_eq!(names(&o).first(), Some(&"카카오톡"));
         assert_eq!(o.notice.as_deref(), Some("한글로 바꿔 찾음: 카카오톡"));
+        // 바꿔 찾았으면 원래 질의로 웹 제안을 끼우지 않는다 (`Google: zkzkdhxhr`)
+        assert!(
+            !o.results.iter().any(|r| r.item.name.contains("zkzkdhxhr")),
+            "{:?}",
+            names(&o)
+        );
 
         // 영어 질의는 그대로 — 바꾸지 않는다
         let o = run(items, "chrome");

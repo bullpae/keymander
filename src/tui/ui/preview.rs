@@ -297,8 +297,8 @@ fn render_item_preview<'a>(
         )]));
     }
 
-    // Score (if nonzero)
-    if score > 0 {
+    // Score — 0 이거나 엔진 밖에서 끼운 행(맨 위 고정 점수)이면 뜻 없는 숫자라 숨긴다
+    if score > 0 && score != kmd_core::launcher::SCORE_PINNED {
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::styled("  Score    ", theme.preview_label_style()),

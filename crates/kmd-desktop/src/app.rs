@@ -176,6 +176,8 @@ pub struct App {
     ime_settled_query: Option<String>,
     /// 지금 결과 목록을 만든 질의 — 같은 질의의 재검색이면 선택을 지킨다
     committed_query: String,
+    /// LLM 오토파일럿·`@@` 요청을 데몬에 보내는 중 — 그동안 Enter 를 또 받으면 프롬프트가 두 번 간다
+    llm_in_flight: bool,
     app_started_at: std::time::Instant,
     ime_trace_seq: u64,
     ime_trace_enabled: bool,
@@ -437,6 +439,7 @@ impl App {
             last_query_changed_at: std::time::Instant::now(),
             ime_settled_query: None,
             committed_query: String::new(),
+            llm_in_flight: false,
             app_started_at: std::time::Instant::now(),
             ime_trace_seq: 0,
             ime_trace_enabled: std::env::var_os("KMD_IME_TRACE").is_some(),
@@ -520,6 +523,8 @@ impl App {
             self.query = recomposed;
         }
         self.selected = 0;
+        // 예전에 멈춰 본 질의로 지워 돌아와도(`하ㄴ`→`하`→`하ㄴ`) 다시 조합 중으로 본다
+        self.ime_settled_query = None;
         self.last_query_changed_at = std::time::Instant::now();
         self.log_ime_state("QueryChanged:assigned");
         // 한글 IME 조합 중에는 검색/리렌더를 지연해 자모 분리 가능성을 줄인다.

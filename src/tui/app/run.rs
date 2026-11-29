@@ -227,9 +227,10 @@ fn research_keeping_selection(
     engine: &mut SearchEngine,
     db: Option<&kmd_core::Database>,
 ) {
-    let picked = state
-        .results
-        .get(state.selected_index)
+    // 사용자가 옮긴 선택(>0)만 지킨다 — 기본 첫 줄까지 따라가면 미완성 때 맨 위였던 명령 행이 계속 선택된다
+    let picked = (state.selected_index > 0)
+        .then(|| state.results.get(state.selected_index))
+        .flatten()
         .map(|r| (r.item.kind, r.item.path.clone(), r.item.name.clone()));
     update_search(state, engine, db);
     if let Some((kind, path, name)) = picked {
