@@ -73,9 +73,42 @@ pub fn editor_command(editor: &str) -> std::process::Command {
     }
     let parts = split_command_line(editor);
     let mut parts = parts.into_iter();
-    let mut cmd = std::process::Command::new(parts.next().unwrap_or_else(|| editor.to_string()));
+    let program = parts.next().unwrap_or_else(|| editor.to_string());
+    // Windows 의 `Command::new("code")` 는 PATH 에서 `code.exe` 만 찾는다 — VS Code·Sublime 처럼
+    // `code.cmd` 로 깔리는 편집기를 못 찾았다. PATHEXT 순서로 찾아 전체 경로로 실행한다
+    // (std 는 .cmd/.bat 를 cmd.exe 로 돌리며 인자를 안전하게 이스케이프한다)
+    #[cfg(windows)]
+    let program = resolve_in_path(
+        &program,
+        &std::env::var_os("PATH").unwrap_or_default(),
+        &std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string()),
+    )
+    .map_or(program, |p| p.to_string_lossy().into_owned());
+    let mut cmd = std::process::Command::new(program);
     cmd.args(parts);
     cmd
+}
+
+/// 확장자 없이 쓴 프로그램 이름을 PATH 폴더에서 PATHEXT 확장자 순서로 찾는다 (Windows 셸과 같은 규칙).
+/// 경로가 든 이름·확장자가 이미 붙은 이름은 건드리지 않는다
+#[cfg_attr(not(windows), allow(dead_code))]
+fn resolve_in_path(
+    program: &str,
+    path_var: &std::ffi::OsStr,
+    pathext: &str,
+) -> Option<std::path::PathBuf> {
+    let name = std::path::Path::new(program);
+    if name.components().count() != 1 || name.extension().is_some() {
+        return None;
+    }
+    std::env::split_paths(path_var).find_map(|dir| {
+        pathext
+            .split(';')
+            .map(str::trim)
+            .filter(|ext| !ext.is_empty())
+            .map(|ext| dir.join(format!("{program}{}", ext.to_ascii_lowercase())))
+            .find(|candidate| candidate.is_file())
+    })
 }
 
 /// 공백으로 나누되 `"…"`·`'…'` 안의 공백은 지킨다. 역슬래시는 그대로 둔다 — Windows 경로 구분자다
@@ -112,6 +145,25 @@ fn split_command_line(s: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod editor_tests {
+    #[test]
+    fn 확장자_없는_편집기는_pathext_순서로_찾는다() {
+        let bin = std::env::temp_dir().join(format!("kmd-editor-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bin);
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("code.cmd"), "").unwrap();
+        let path = std::env::join_paths([&bin]).unwrap();
+        let found = super::resolve_in_path("code", &path, ".COM;.EXE;.BAT;.CMD").unwrap();
+        assert_eq!(found, bin.join("code.cmd"));
+        // .exe 가 있으면 PATHEXT 앞순서인 그것
+        std::fs::write(bin.join("code.exe"), "").unwrap();
+        let found = super::resolve_in_path("code", &path, ".COM;.EXE;.BAT;.CMD").unwrap();
+        assert_eq!(found, bin.join("code.exe"));
+        // 확장자·경로가 붙었거나 없는 이름은 그대로 둔다
+        assert!(super::resolve_in_path("code.cmd", &path, ".CMD").is_none());
+        assert!(super::resolve_in_path("nope", &path, ".CMD").is_none());
+        let _ = std::fs::remove_dir_all(&bin);
+    }
+
     #[test]
     fn 따옴표로_묶은_경로는_한_덩어리다() {
         let cmd = super::editor_command(r#""C:\Program Files\Notepad++\notepad++.exe" -multiInst"#);
