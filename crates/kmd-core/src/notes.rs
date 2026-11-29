@@ -1687,8 +1687,9 @@ mod tests {
         // 캐시 파일이 없어도 메모리 것을 쓴다
         std::fs::remove_file(d.path().join(CACHE_FILE)).unwrap();
         let path = store.file_path(&a).unwrap();
-        filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1000, 0)).unwrap();
         std::fs::write(&path, "고침\n".as_bytes()).unwrap();
+        // 쓴 뒤에 시각을 바꾼다 — 같은 크기로 같은 시각 틱(Linux 는 수 ms 단위)에 쓰면 캐시와 구별이 안 된다
+        filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1000, 0)).unwrap();
         let notes = store.load_cached(&mut mem).unwrap();
         assert_eq!(notes[0].body, "고침");
         std::fs::remove_file(&path).unwrap();
