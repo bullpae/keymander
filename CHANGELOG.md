@@ -4,6 +4,8 @@ All notable changes to keymander are documented here.
 
 ## [Unreleased]
 
+## [0.22.1] — 2026-11-29
+
 ### Fixed
 - **Windows 에서 `EDITOR=code` 처럼 `.cmd` 로 깔린 편집기로 `kmd memo edit`·`kmd config edit` 가 열린다** — 확장자 없는
   이름을 `.exe` 로만 찾았다. 이제 셸처럼 PATHEXT 순서(`.COM`·`.EXE`·`.BAT`·`.CMD`)로 PATH 를 찾는다.
