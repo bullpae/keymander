@@ -648,16 +648,17 @@ impl Snapshot {
 /// 옛 파일이 남았거나 동기화 도구가 충돌 사본(`… (1).json`)을 만들면 같은 기기가 두 번 합산됐다.
 /// 최근은 내보낸 날, 같은 날이면 파일 수정 시각으로 가린다. id 가 없는 옛 스냅숏은 가를 수 없으니 그대로.
 ///
-/// 단 이름이 다른 두 스냅숏이 같은 날 내보내졌으면 둘 다 살아 있는 기기다 — 데이터 폴더를 통째로
-/// 새 컴퓨터에 옮겨 id 가 같아진 경우. 이름을 바꾼 기기라면 옛 이름 파일은 더는 갱신되지 않아
-/// 다음 날부터 하나로 합쳐진다.
+/// 단 이름이 다른 두 스냅숏은 둘 다 살아 있는 기기일 수 있다 — 데이터 폴더를 통째로 새 컴퓨터에
+/// 옮겨 id 가 같아진 경우. 그래서 이름이 다르면 [`RENAMED_STALE_DAYS`] 일 넘게 갱신되지 않은 쪽만
+/// "이름을 바꾸고 남은 옛 파일"로 보고 합친다. 예전엔 내보낸 날이 하루만 달라도 합쳐, 하루 쉰 기기의
+/// 통계가 보고서에서 사라졌다.
 fn dedupe_devices(snaps: Vec<(Snapshot, std::time::SystemTime)>) -> Vec<Snapshot> {
     let mut out: Vec<(Snapshot, std::time::SystemTime)> = Vec::with_capacity(snaps.len());
     for (s, modified) in snaps {
         if !s.id.is_empty() {
-            let same_device = out
-                .iter_mut()
-                .find(|(p, _)| p.id == s.id && (p.device == s.device || p.exported != s.exported));
+            let same_device = out.iter_mut().find(|(p, _)| {
+                p.id == s.id && (p.device == s.device || renamed_leftover(&p.exported, &s.exported))
+            });
             if let Some(prev) = same_device {
                 if (&s.exported, modified) >= (&prev.0.exported, prev.1) {
                     *prev = (s, modified);
@@ -668,6 +669,19 @@ fn dedupe_devices(snaps: Vec<(Snapshot, std::time::SystemTime)>) -> Vec<Snapshot
         out.push((s, modified));
     }
     out.into_iter().map(|(s, _)| s).collect()
+}
+
+/// 이름이 다른 같은 id 스냅숏을 "이름 바꾼 뒤 남은 옛 파일"로 볼 만큼 오래된 차이 (일)
+const RENAMED_STALE_DAYS: i64 = 14;
+
+/// 두 내보낸 날 중 옛것이 [`RENAMED_STALE_DAYS`] 일 넘게 뒤처졌는가. 날짜를 못 읽으면 예전처럼
+/// 다른 날이면 합친다 (손으로 고친 파일 등 — 드물다)
+fn renamed_leftover(a: &str, b: &str) -> bool {
+    let parse = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok();
+    match (parse(a), parse(b)) {
+        (Some(a), Some(b)) => (a - b).num_days().abs() > RENAMED_STALE_DAYS,
+        _ => a != b,
+    }
 }
 
 /// `[launcher.keymap] stats_sync` 폴더 (`~` 를 풀어서)
@@ -1390,9 +1404,10 @@ mod tests {
     #[test]
     fn 같은_기기_스냅숏은_최근_것_하나만_센다() {
         let km = keymap();
-        let mut old = snap("old-name", "macos", &[("2026-10-20", "move:nav:H", 5)], &km);
+        // 이름을 바꾼 기기 — 옛 이름 파일은 더는 갱신되지 않는다 (2주 넘게 뒤처짐)
+        let mut old = snap("old-name", "macos", &[("2026-10-01", "move:nav:H", 5)], &km);
         old.id = "abc".into();
-        old.exported = "2026-10-20".into();
+        old.exported = "2026-10-01".into();
         let mut new = snap("new-name", "macos", &[("2026-10-24", "move:nav:H", 9)], &km);
         new.id = "abc".into();
         let mut other = snap("win", "windows", &[], &km);
@@ -1421,8 +1436,21 @@ mod tests {
         // 데이터 폴더를 복사해 id 가 같은 두 기기 — 같은 날 다른 이름이면 둘 다
         let mut b = snap("new-mac", "macos", &[], &km);
         b.id = "abc".into();
-        let out = dedupe_devices(vec![(a, t0), (b, t0)]);
+        let out = dedupe_devices(vec![(a.clone(), t0), (b.clone(), t0)]);
         assert_eq!(out.len(), 2);
+
+        // 하루 쉰 쪽도 살아 있는 기기다 — 내보낸 날이 다르다고 합치면 한 기기 통계가 사라졌다
+        let mut b_yesterday = b.clone();
+        b_yesterday.exported = "2026-10-23".into();
+        let out = dedupe_devices(vec![(a.clone(), t0), (b_yesterday, t0)]);
+        assert_eq!(out.len(), 2);
+        let mut b_two_weeks = b;
+        b_two_weeks.exported = "2026-10-10".into();
+        let out = dedupe_devices(vec![(a.clone(), t0), (b_two_weeks.clone(), t0)]);
+        assert_eq!(out.len(), 2, "14일 차이까지는 둘 다");
+        b_two_weeks.exported = "2026-10-09".into();
+        let out = dedupe_devices(vec![(a, t0), (b_two_weeks, t0)]);
+        assert_eq!(out.len(), 1, "15일 넘게 멈춘 다른 이름은 이름 바꾼 옛 파일");
     }
 
     #[test]

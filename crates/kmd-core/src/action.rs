@@ -92,14 +92,18 @@ pub fn open_url(url: &str) -> ActionResult {
     }
 }
 
-/// 주소의 `스킴://호스트` 까지만 — 경로·질의는 뺀다. 주소가 아니면 `"?"`
-pub fn url_host(url: &str) -> &str {
+/// 주소의 `스킴://호스트` 까지만 — 경로·질의는 뺀다. 주소에 든 계정(`user:pass@`)도 뺀다.
+/// 주소가 아니면 `"?"`
+pub fn url_host(url: &str) -> std::borrow::Cow<'_, str> {
     let Some(scheme_end) = url.find("://") else {
-        return "?";
+        return "?".into();
     };
     let rest = &url[scheme_end + 3..];
-    let host_len = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    &url[..scheme_end + 3 + host_len]
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    match authority.rfind('@') {
+        Some(at) => format!("{}{}", &url[..scheme_end + 3], &authority[at + 1..]).into(),
+        None => url[..scheme_end + 3 + authority.len()].into(),
+    }
 }
 
 /// `url` 이 `https://` 로 시작하는지 (대소문자 무시, 앞 공백 무시) — 데몬이 브라우저로만 여는 주소의 기준
@@ -236,6 +240,17 @@ mod tests {
             "https://example.com"
         );
         assert_eq!(super::url_host("/Users/me/file.txt"), "?");
+        // 주소에 든 계정은 남기지 않는다 — 비밀번호에 `@` 가 있어도 마지막 `@` 뒤가 호스트다
+        assert_eq!(
+            super::url_host("https://alice:s3cret@intranet.example/x"),
+            "https://intranet.example"
+        );
+        assert_eq!(super::url_host("ftp://u:p@ss@host:21"), "ftp://host:21");
+        // 경로에 든 `@` 는 계정이 아니다
+        assert_eq!(
+            super::url_host("https://medium.com/@user/post"),
+            "https://medium.com"
+        );
     }
 
     use super::{explorer_path, linux_desktop_exec};

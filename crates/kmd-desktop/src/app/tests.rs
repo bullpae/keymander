@@ -1888,4 +1888,36 @@ fn 초성_정착은_전부_자모인_질의만_기다린다() {
     assert!(App::is_chosung_query("ㅋㅋ ㅇㅌ"));
     assert!(!App::is_chosung_query("한ㄱ"));
     assert!(!App::is_chosung_query("  "));
+    // 자모 하나는 낱말 첫 조합 상태다 — 멈춘 사이 다시 그리면 `ㅎ`+`ㅏ`가 `ㅎㅏ`로 갈라진다
+    assert!(!App::is_chosung_query("ㅎ"));
+    assert!(!App::is_chosung_query(" ㅎ "));
+    assert!(App::is_chosung_query("ㅎㄱ"));
+}
+
+#[test]
+fn 결과가_같은_질의를_거친_뒤에도_고른_항목을_지킨다() {
+    // `rep`→`repo` 가 같은 결과를 내면 결과 커밋이 일찍 끝난다. 그때도 "지금 결과의 질의"를
+    // 맞춰 두지 않으면, 뒤이은 재검색이 다른 질의로 보고 선택을 맨 위로 돌렸다
+    let mut app = make_test_app();
+    app.engine.load(vec![
+        korean_item("report-a"),
+        korean_item("report-b"),
+        korean_item("report-c"),
+    ]);
+    let _ = app.update(Message::QueryChanged("rep".to_string()));
+    let before: Vec<_> = app.results.iter().map(|r| r.item.name.clone()).collect();
+    let _ = app.update(Message::QueryChanged("repo".to_string()));
+    let after: Vec<_> = app.results.iter().map(|r| r.item.name.clone()).collect();
+    assert_eq!(before, after, "전제: 두 질의의 결과가 같다");
+    assert!(app.results.len() >= 3);
+    app.selected = 2;
+    let picked = app.results[2].item.name.clone();
+    app.engine.load(vec![
+        korean_item("report-c"),
+        korean_item("report-b"),
+        korean_item("report-a"),
+        korean_item("report-d"),
+    ]);
+    let _ = app.perform_search();
+    assert_eq!(app.results[app.selected].item.name, picked);
 }

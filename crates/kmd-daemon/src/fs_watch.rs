@@ -64,7 +64,10 @@ impl ContentFilter {
     fn affects_any(&self, paths: &[PathBuf]) -> bool {
         paths
             .iter()
-            .any(|p| kmd_core::content_index::may_affect_content(p, &self.roots, &self.allowed))
+            // 콜백 안이라 DB 를 열지 않는다 — 넘침은 드물고, 사라진 점 이름 경로는 폴더였다고 본다
+            .any(|p| {
+                kmd_core::content_index::may_affect_content(p, &self.roots, &self.allowed, |_| true)
+            })
     }
 }
 
@@ -76,6 +79,24 @@ pub(crate) enum Msg {
     /// 볼륨이 새로 붙었다
     #[cfg(windows)]
     VolumeArrived,
+}
+
+/// 사라진 점 이름 경로(`archive.old`) 아래에 본문 인덱스 문서가 있었는가. DB 를 못 열면 있었다고 본다 —
+/// 헛 sync 한 번이 지운 폴더의 문서를 검색에 남기는 것보다 싸다
+fn vanished_was_indexed_dir(db: &mut Option<kmd_core::Database>, gone: &Path) -> bool {
+    if db.is_none() {
+        match kmd_core::Database::open_default(kmd_core::DbRole::Shared) {
+            Ok(opened) => *db = Some(opened),
+            Err(e) => {
+                tracing::debug!("본문 인덱스 DB 열기 실패 — 사라진 경로를 폴더로 본다: {e}");
+                return true;
+            }
+        }
+    }
+    let Some(conn) = db.as_ref() else {
+        return true;
+    };
+    kmd_core::content_index::has_indexed_under(conn, gone).unwrap_or(true)
 }
 
 /// 감시 대상 검색 폴더 — 있는 것만 감시하고, 사라지면 풀고, 다시 나타나면 다시 건다
@@ -290,6 +311,8 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
         let own = kmd_core::filesearch::data_dirs();
 
         let mut content_dirty = false;
+        // 사라진 점 이름 경로가 폴더였는지 물을 때만 연다 (드물다)
+        let mut content_db: Option<kmd_core::Database> = None;
         let mut content_event = Instant::now();
         let mut content_sync = Instant::now();
         let mut file_dirty: HashSet<PathBuf> = HashSet::new();
@@ -337,6 +360,7 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
                                     p,
                                     &content_roots,
                                     &content_allowed,
+                                    |gone| vanished_was_indexed_dir(&mut content_db, gone),
                                 )
                         });
                         on_event(&mut file_dirty, false, content);

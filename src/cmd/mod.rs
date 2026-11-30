@@ -182,7 +182,9 @@ mod editor_tests {
     #[test]
     fn 인자가_붙은_편집기를_나눈다() {
         let cmd = super::editor_command("code --wait");
-        assert_eq!(cmd.get_program(), "code");
+        // Windows 는 PATH 에 VS Code 가 있으면 `...\bin\code.cmd` 로 풀린다(PATHEXT) — 이름만 본다
+        let program = std::path::Path::new(cmd.get_program());
+        assert_eq!(program.file_stem().and_then(|s| s.to_str()), Some("code"));
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, ["--wait"]);
         assert_eq!(super::editor_command("vi").get_args().count(), 0);

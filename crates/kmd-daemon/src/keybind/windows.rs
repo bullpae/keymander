@@ -955,9 +955,9 @@ fn clear_stray_capslock_toggle() -> bool {
     send_key_press(VK_CAPITAL).is_ok()
 }
 
-/// 훅 설치·재설치 직후 — 키맵이 켜져 있을 때만 새어 들어간 토글을 정리한다.
-fn clear_stray_capslock_after_install(context: &'static str) {
-    let enabled = HOOK_STATE.get().is_some_and(|state| {
+/// 키맵이 켜져 있는가 — 꺼져 있으면 CapsLock 은 그대로 통과하므로 토글을 건드리면 안 된다
+fn keymap_enabled() -> bool {
+    HOOK_STATE.get().is_some_and(|state| {
         let (guard, recovered) = lock_engine(state);
         let enabled = guard.is_keymap_enabled();
         drop(guard);
@@ -965,11 +965,130 @@ fn clear_stray_capslock_after_install(context: &'static str) {
             apply_hook_loss_cleanup(cleanup);
         }
         enabled
-    });
-    if enabled && clear_stray_capslock_toggle() {
+    })
+}
+
+/// 훅 설치·재설치 직후 — 키맵이 켜져 있을 때만 새어 들어간 토글을 정리한다.
+fn clear_stray_capslock_after_install(context: &'static str) {
+    if keymap_enabled() && clear_stray_capslock_toggle() {
         tracing::warn!("{context}: 켜져 있던 Caps Lock 해제 (CapsLock = 레이어 트리거)");
     }
 }
+
+/// 훅 콜백이 CapsLock 키 입력 중에 켜져 있던 토글을 끈 횟수 — 콜백 안에서는 로그를 남기지 않으므로
+/// 워치독이 늘어난 만큼 기록한다. 예전엔 이 경로가 아무 흔적도 남기지 않아, VDI(Citrix)에서 "표시등은
+/// 꺼졌는데 대문자"가 났을 때 keymander 가 토글을 건드렸는지 알 수 없었다
+static CAPSLOCK_CLEARS_IN_HOOK: AtomicU32 = AtomicU32::new(0);
+
+/// 전경 창 입력 큐 기준의 Caps Lock 토글. 워치독 스레드의 `GetKeyState` 는 키 입력을 받지 않는 자기
+/// 큐 기준이라 낡을 수 있어, 전경 스레드에 잠깐 붙어 읽는다. 못 붙으면 `None` — 판단을 미룬다
+fn foreground_capslock_on() -> Option<bool> {
+    use windows_sys::Win32::System::Threading::AttachThreadInput;
+    // SAFETY: 포인터 인자는 null(선택 인자)뿐이고, 붙인 입력 큐는 같은 함수 안에서 뗀다
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let foreground = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+        if foreground == 0 {
+            return None;
+        }
+        let me = GetCurrentThreadId();
+        if foreground == me {
+            return Some(GetKeyState(VK_CAPITAL as i32) & 1 != 0);
+        }
+        if AttachThreadInput(me, foreground, 1) == 0 {
+            return None;
+        }
+        let on = GetKeyState(VK_CAPITAL as i32) & 1 != 0;
+        AttachThreadInput(me, foreground, 0);
+        Some(on)
+    }
+}
+
+/// 워치독의 Caps Lock 점검 상태
+#[derive(Default)]
+struct CapsLockWatch {
+    /// 지난 점검 때 잠금 화면·UAC·관리자 창이라 건너뛰었다 — 다음 점검이 "돌아온 직후"다
+    was_blocked: bool,
+    /// 껐는데도 켜져 있었다 — 상태 읽기를 믿을 수 없으니 꺼질 때까지 다시 손대지 않는다
+    gave_up: bool,
+}
+
+/// CapsLock 이 레이어 트리거인 동안 켜진 대문자 잠금을 워치독 주기로 끈다.
+///
+/// 훅이 닿지 않는 화면(잠금 화면·UAC)에서 누른 CapsLock, VDI 클라이언트(Citrix 등)가 키 입력 없이
+/// 맞춰 넣는 토글 상태는 훅이 볼 수 없다. 예전엔 다음 CapsLock 키 입력이나 훅 재설치 때에야 정리돼,
+/// 그 사이 잠금이 걸리면 로그인 화면에 대문자가 들어갔다. 이제 일반 화면으로 돌아온 직후와 그 뒤
+/// 매 점검마다 확인해, 다음 잠금 화면은 늘 꺼진 상태로 시작한다.
+/// 켜는 방향은 없다 — 끄려고 보낸 뒤에도 켜져 있으면(읽기가 틀렸을 수 있다) 기록하고 멈춘다.
+fn watch_capslock(watch: &mut CapsLockWatch) {
+    if !CAPSLOCK_TOGGLE_UNREACHABLE.load(Ordering::Relaxed)
+        || HOOK_REINSTALL_PENDING.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    // 보안 데스크톱·권한 높은 창에는 주입이 닿지 않는다 — 거기서 켠 것은 돌아온 뒤 끈다
+    let blocked = probe_blocked_reason().is_some();
+    let Some(context) = watch.step(blocked, keymap_enabled, foreground_capslock_on) else {
+        return;
+    };
+    if send_key_press(VK_CAPITAL).is_err() {
+        return;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(CAPSLOCK_VERIFY_MS));
+    if watch.after_clear(foreground_capslock_on()) {
+        tracing::warn!("{context}: 켜져 있던 Caps Lock 해제 (CapsLock = 레이어 트리거)");
+    } else {
+        tracing::warn!(
+            "{context}: Caps Lock 을 끄려 했지만 여전히 켜져 있다 — 꺼질 때까지 다시 손대지 않음"
+        );
+    }
+}
+
+impl CapsLockWatch {
+    /// 이번 점검에서 Caps Lock 을 꺼야 하면 그 이유. 읽기는 필요할 때만 한다(전경 큐에 붙는 비용)
+    fn step(
+        &mut self,
+        blocked: bool,
+        enabled: impl FnOnce() -> bool,
+        read_on: impl FnOnce() -> Option<bool>,
+    ) -> Option<&'static str> {
+        if blocked {
+            self.was_blocked = true;
+            return None;
+        }
+        let context = if std::mem::take(&mut self.was_blocked) {
+            "잠금·보안 화면에서 돌아옴"
+        } else {
+            "주기 점검"
+        };
+        if !enabled() {
+            return None;
+        }
+        match read_on()? {
+            false => {
+                self.gave_up = false;
+                None
+            }
+            true if self.gave_up => None,
+            true => Some(context),
+        }
+    }
+
+    /// 끈 뒤 다시 읽은 값으로 결과를 정한다. 꺼졌으면 true. 여전히 켜져 있으면 다시 손대지 않게 한다
+    fn after_clear(&mut self, read_on: Option<bool>) -> bool {
+        if read_on == Some(true) {
+            self.gave_up = true;
+            return false;
+        }
+        true
+    }
+}
+
+/// Caps Lock 을 끈 뒤 반영을 확인하기까지 기다리는 시간
+const CAPSLOCK_VERIFY_MS: u64 = 100;
 
 fn recover_engine_after_injection_failure() {
     let mut stop_mouse = false;
@@ -1069,8 +1188,8 @@ unsafe fn keyboard_hook_proc_inner(code: i32, w_param: WPARAM, l_param: LPARAM) 
             drop(guard);
             // 트리거로 억제한 CapsLock down — 새어 켜진 대문자 잠금이 있으면 끈다.
             // 키맵이 꺼져 있으면 CapsLock은 PassThrough라 여기 오지 않는다.
-            if vkey == VKey::CapsLock && is_down {
-                clear_stray_capslock_toggle();
+            if vkey == VKey::CapsLock && is_down && clear_stray_capslock_toggle() {
+                CAPSLOCK_CLEARS_IN_HOOK.fetch_add(1, Ordering::Relaxed);
             }
             1
         }
@@ -1254,10 +1373,19 @@ struct DiagnosticsSnapshot {
     fast_queue_max: u32,
     slow_queue_max: u32,
     queue_drops: u32,
+    capslock_clears: u32,
 }
 
 /// 훅 콜백에서는 원자 카운터만 갱신하고, 실제 로그 출력은 워치독에서 수행한다.
 fn report_hook_diagnostics(previous: &mut DiagnosticsSnapshot) {
+    let capslock_clears = CAPSLOCK_CLEARS_IN_HOOK.load(Ordering::Relaxed);
+    if capslock_clears != previous.capslock_clears {
+        tracing::warn!(
+            "CapsLock 키 입력 중 켜져 있던 Caps Lock 해제 누적={capslock_clears} (CapsLock = 레이어 트리거)"
+        );
+        previous.capslock_clears = capslock_clears;
+    }
+
     let injection_failures = INJECTION_FAILURES.load(Ordering::Relaxed);
     if injection_failures != previous.injection_failures {
         tracing::error!(
@@ -1319,6 +1447,7 @@ fn spawn_hook_watchdog(running: Arc<AtomicBool>) -> std::thread::JoinHandle<()> 
         let mut last_reinstall_attempt: Option<u32> = None;
         let mut reinstall_retry_delay = REINSTALL_RETRY_INITIAL_MS;
         let mut diagnostics = DiagnosticsSnapshot::default();
+        let mut capslock = CapsLockWatch::default();
         while running.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(WATCHDOG_INTERVAL_MS));
             if !running.load(Ordering::Relaxed) {
@@ -1328,6 +1457,7 @@ fn spawn_hook_watchdog(running: Arc<AtomicBool>) -> std::thread::JoinHandle<()> 
             let now = unsafe { GetTickCount() };
             report_hook_diagnostics(&mut diagnostics);
             retry_pending_synthetic_releases();
+            watch_capslock(&mut capslock);
 
             // 이미 재설치 실패를 확인한 상태에서는 SendInput 프로브를 다시 쏘지
             // 않는다. 유휴 타이머를 계속 갱신하지 않고 메시지만 backoff 재전송한다.
@@ -1836,6 +1966,45 @@ mod tests {
         for &k in VKey::ALL {
             assert_eq!(vk_to_vkey(vkey_to_vk(k)), Some(k), "{k:?} 왕복 불일치");
         }
+    }
+
+    // ── 워치독 Caps Lock 점검 ──
+
+    #[test]
+    fn caps_점검은_잠금_화면에서는_건드리지_않고_돌아오면_끈다() {
+        let mut w = CapsLockWatch::default();
+        // 잠금 화면 — 읽지도 않는다
+        assert_eq!(w.step(true, || panic!(), || panic!()), None);
+        // 돌아온 직후 켜져 있으면 끈다
+        assert_eq!(
+            w.step(false, || true, || Some(true)),
+            Some("잠금·보안 화면에서 돌아옴")
+        );
+        assert!(w.after_clear(Some(false)));
+        // 그 뒤로는 주기 점검
+        assert_eq!(w.step(false, || true, || Some(true)), Some("주기 점검"));
+        // 꺼져 있으면 아무것도 안 한다
+        assert_eq!(w.step(false, || true, || Some(false)), None);
+    }
+
+    #[test]
+    fn caps_점검은_키맵이_꺼졌거나_읽지_못하면_손대지_않는다() {
+        let mut w = CapsLockWatch::default();
+        assert_eq!(w.step(false, || false, || panic!("읽지 않는다")), None);
+        assert_eq!(w.step(false, || true, || None), None);
+    }
+
+    #[test]
+    fn caps_를_껐는데도_켜져_있으면_꺼질_때까지_다시_보내지_않는다() {
+        // 읽기가 틀렸다면 방금 보낸 입력이 오히려 켰을 수 있다 — 되풀이해 깜빡이지 않게 멈춘다
+        let mut w = CapsLockWatch::default();
+        assert!(w.step(false, || true, || Some(true)).is_some());
+        assert!(!w.after_clear(Some(true)));
+        assert_eq!(w.step(false, || true, || Some(true)), None);
+        assert_eq!(w.step(false, || true, || Some(true)), None);
+        // 사용자가 끄면 다시 지킨다
+        assert_eq!(w.step(false, || true, || Some(false)), None);
+        assert!(w.step(false, || true, || Some(true)).is_some());
     }
 
     // ── CapsLock 토글 정리 대상 판정 ──

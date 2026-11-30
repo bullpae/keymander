@@ -136,6 +136,53 @@ pub fn format_span(ms: i64) -> String {
     }
 }
 
+/// v0.21 이하가 쓰던 존재 기반 잠금(`timers.lock`)과의 공존 — 업그레이드 중에 옛 런처·TUI 가 새 데몬과
+/// 함께 돌면 서로 다른 잠금 파일을 잡아 쓰기가 겹친다. 그래서 OS 잠금을 잡은 뒤 옛 잠금도 **되는 만큼**
+/// 잡는다: 옛 프로세스가 쥐고 있으면 잠시 기다리고, 만들 수 없으면(Windows 삭제 대기 중 Access denied —
+/// 이 방식을 버린 이유) 그냥 넘어간다. 새 프로세스끼리는 OS 잠금이 차례를 지키므로 이것 때문에 실패하지
+/// 않는다. 옛 판이 다 사라지면(v0.24 즈음) 지운다
+struct LegacyLock(Option<PathBuf>);
+
+impl LegacyLock {
+    /// 옛 잠금을 기다리는 최대 시간 — 옛 판의 `LOCK_WAIT` 와 같다
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+    /// 옛 판이 남긴 잠금을 버려진 것으로 보는 나이 — 옛 판의 `LOCK_STALE` 와 같다
+    const STALE: std::time::Duration = std::time::Duration::from_secs(10);
+
+    fn acquire(path: &Path) -> Self {
+        let started = std::time::Instant::now();
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(_) => return Self(Some(path.to_path_buf())),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| SystemTime::now().duration_since(t).ok())
+                        .is_none_or(|age| age > Self::STALE);
+                    if stale || started.elapsed() > Self::WAIT {
+                        return Self(None);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(_) => return Self(None),
+            }
+        }
+    }
+}
+
+impl Drop for LegacyLock {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// 상태 파일
 #[derive(Debug, Clone)]
 pub struct TimerStore {
@@ -158,6 +205,7 @@ impl TimerStore {
     fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> Result<T, String> {
         let _lock = crate::fsutil::FileLock::acquire(&self.path.with_extension("flock"))
             .map_err(|e| format!("타이머 {e}"))?;
+        let _legacy = LegacyLock::acquire(&self.path.with_extension("lock"));
         let mut state = Self::read(&self.path);
         let out = f(&mut state);
         let bytes = serde_json::to_vec(&state).map_err(|e| e.to_string())?;
@@ -425,6 +473,29 @@ mod tests {
             h.join().unwrap();
         }
         assert_eq!(s.list().len(), 8);
+    }
+
+    #[test]
+    fn 옛_판이_쥔_잠금은_기다리고_쓰는_동안은_옛_판도_막는다() {
+        // v0.21 런처가 `timers.lock` 을 쥐고 있으면 새 판은 풀릴 때까지 기다린다
+        let (d, s) = store();
+        let legacy = d.path().join("timers.lock");
+        std::fs::write(&legacy, "").unwrap();
+        let path = legacy.clone();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::fs::remove_file(path).unwrap();
+        });
+        let t = std::time::Instant::now();
+        s.add(Kind::Timer, "", 60, None, 0).unwrap();
+        assert!(t.elapsed() >= std::time::Duration::from_millis(150));
+        releaser.join().unwrap();
+        // 다 쓰면 옛 잠금을 남기지 않는다 — 옛 판이 10초씩 막히지 않게
+        assert!(!legacy.exists());
+
+        // 쓰는 동안에는 옛 잠금이 있다 — 옛 판(존재 기반)이 끼어들지 않는다
+        let seen = s.update(|_| d.path().join("timers.lock").exists()).unwrap();
+        assert!(seen);
     }
 
     #[test]
