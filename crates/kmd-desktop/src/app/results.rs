@@ -33,10 +33,18 @@ impl App {
             && self.ime_settled_query.as_deref() != Some(self.query.as_str())
     }
 
-    /// 공백 말고 전부 자모인 질의 — 초성 검색
+    /// 공백 말고 전부 자모인 질의 — 초성 검색. 자모 **둘 이상**부터다:
+    /// 자모 하나(`ㅎ`)는 거의 모든 한글 낱말의 첫 조합 상태라, 치다 잠깐 멈춘 사이 검색·재렌더가
+    /// 끼면 조합이 갈라진다(`ㅎ`+`ㅏ` → `ㅎㅏ`). 초성 한 글자로 찾을 일은 드물다
     pub(super) fn is_chosung_query(query: &str) -> bool {
-        let mut chars = query.chars().filter(|c| !c.is_whitespace()).peekable();
-        chars.peek().is_some() && chars.all(kmd_core::hangul::is_jamo)
+        let mut count = 0usize;
+        for c in query.chars().filter(|c| !c.is_whitespace()) {
+            if !kmd_core::hangul::is_jamo(c) {
+                return false;
+            }
+            count += 1;
+        }
+        count >= 2
     }
 
     /// 자모 꼬리 질의가 잠시 그대로면 검색한다 — 조합 중이었다면 그 사이 글자가 바뀐다
@@ -90,6 +98,10 @@ impl App {
         self.search_mode = mode;
 
         if signature == self.last_results_signature {
+            // 보이는 결과가 곧 현재 질의의 결과다 — 기록을 맞춰 둬야 뒤이은 재검색(엔진 교체·색인
+            // 갱신)이 "같은 질의"로 알아보고 고른 항목을 지킨다. 안 맞추면 `rep`→`repo`(같은 결과)
+            // 뒤 ↓ 로 고른 항목이 재검색 때 맨 위로 돌아가 Enter 가 다른 것을 실행했다
+            self.committed_query.clone_from(&self.query);
             return;
         }
 

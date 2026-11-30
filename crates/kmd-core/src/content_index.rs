@@ -17,6 +17,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::config::LauncherConfig;
 use crate::db::{Database, DbError};
+use rusqlite::OptionalExtension;
 
 /// 내장 기본 확장자 목록 (플레인 텍스트 + 주요 소스코드).
 /// config `content_search.extensions`가 비어 있지 않으면 통째로 대체된다.
@@ -183,7 +184,17 @@ pub fn allowed_extensions(launcher: &LauncherConfig) -> HashSet<String> {
 /// 확장자 꼴이 아닌 점 이름 — 지운 폴더는 남은 게 없어 이름으로만 안다)를 본다.
 /// 숨김 경로(`.git` 등)는 본문 인덱스가 원래 훑지 않으므로 거른다 — 단 검색 폴더 자체가 숨김 폴더
 /// 아래(`~/.notes`)일 수 있으니 `roots` 아래 부분만 본다.
-pub fn may_affect_content(path: &Path, roots: &[PathBuf], allowed: &HashSet<String>) -> bool {
+///
+/// 확장자 꼴 점 이름(`archive.old`·`Project.backup`)이 **이미 사라졌으면** 파일인지 폴더인지 이름으로는
+/// 모른다. 그때는 `vanished_was_dir`에 묻는다 — 데몬은 본문 인덱스에 그 아래 문서가 있었는지
+/// ([`has_indexed_under`])로 답한다. 예전엔 파일로만 봐서, 이런 폴더를 지우면 안의 문서가 본문 검색에
+/// 남았다. 사라진 빌드 산출물(`app.o`)까지 매번 sync 하지 않으려고 "다 반영"으로 두지 않는다
+pub fn may_affect_content(
+    path: &Path,
+    roots: &[PathBuf],
+    allowed: &HashSet<String>,
+    vanished_was_dir: impl FnOnce(&Path) -> bool,
+) -> bool {
     let below_root = roots
         .iter()
         .filter_map(|r| path.strip_prefix(r).ok())
@@ -199,8 +210,32 @@ pub fn may_affect_content(path: &Path, roots: &[PathBuf], allowed: &HashSet<Stri
     match path.extension().and_then(|e| e.to_str()) {
         None => true,
         Some(ext) if allowed.contains(&ext.to_lowercase()) => true,
-        Some(ext) => !looks_like_file_extension(ext) || path.is_dir(),
+        Some(ext) => {
+            !looks_like_file_extension(ext)
+                || path.is_dir()
+                || (!path.exists() && vanished_was_dir(path))
+        }
     }
+}
+
+/// 본문 인덱스에 `dir` 아래 문서가 하나라도 있는가 — 사라진 점 이름 경로가 폴더였는지 가린다.
+/// `path` 의 UNIQUE 색인을 범위로 타므로 문서 수와 무관하게 싸다
+pub fn has_indexed_under(db: &Database, dir: &Path) -> Result<bool, DbError> {
+    let sep = std::path::MAIN_SEPARATOR;
+    let base = dir.to_string_lossy();
+    let base = base.trim_end_matches(sep);
+    let lo = format!("{base}{sep}");
+    // 구분자 다음 코드 포인트 — `/`→`0`, `\`→`]`. [lo, hi) 가 정확히 `dir` 아래다
+    let hi = format!("{base}{}", char::from_u32(sep as u32 + 1).unwrap_or(sep));
+    let found: Option<i64> = db
+        .conn()
+        .query_row(
+            "SELECT 1 FROM content_files WHERE path >= ?1 AND path < ?2 LIMIT 1",
+            [&lo, &hi],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
 }
 
 /// `o`·`tmp`·`json` 같은 진짜 확장자 꼴인지 — 짧은 ASCII 영숫자이고 글자가 하나는 있다
@@ -807,7 +842,7 @@ mod tests {
     fn 본문_대상이_아닌_파일_변경은_sync_를_부르지_않는다() {
         let allowed: HashSet<String> = ["md", "pdf"].iter().map(|s| s.to_string()).collect();
         let roots = [PathBuf::from("/docs"), PathBuf::from("/home/u/.notes")];
-        let affects = |p: &str| may_affect_content(Path::new(p), &roots, &allowed);
+        let affects = |p: &str| may_affect_content(Path::new(p), &roots, &allowed, |_| false);
         assert!(affects("/docs/회의록.md"));
         assert!(affects("/docs/보고서.PDF"));
         // 확장자 없는 경로는 폴더일 수 있다 — 이름 바꾸기·지우기를 놓치지 않는다
@@ -834,8 +869,54 @@ mod tests {
         assert!(may_affect_content(
             &folder,
             &[dir.path().to_path_buf()],
-            &allowed
+            &allowed,
+            |_| false
         ));
+    }
+
+    #[test]
+    fn 지운_점_이름_폴더는_인덱스에_문서가_있었으면_영향이_있다() {
+        // `archive.old` 를 지우면 감시는 그 경로 하나만 알린다 — 이름은 파일 꼴이라
+        // 인덱스에 그 아래 문서가 있었는지로 가린다
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().to_path_buf()];
+        let allowed: HashSet<String> = ["md"].iter().map(|s| s.to_string()).collect();
+        let gone = dir.path().join("archive.old");
+        assert!(!may_affect_content(&gone, &roots, &allowed, |_| false));
+        let mut asked = None;
+        assert!(may_affect_content(&gone, &roots, &allowed, |p| {
+            asked = Some(p.to_path_buf());
+            true
+        }));
+        assert_eq!(asked.as_deref(), Some(gone.as_path()));
+        // 있는 파일(`app.o`)은 묻지 않는다 — 파일인 줄 안다
+        let obj = dir.path().join("app.o");
+        std::fs::write(&obj, b"x").unwrap();
+        assert!(!may_affect_content(&obj, &roots, &allowed, |_| panic!(
+            "묻지 않는다"
+        )));
+    }
+
+    #[test]
+    fn 인덱스에_폴더_아래_문서가_있는지_범위로_찾는다() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("t.db")).unwrap();
+        let docs = dir.path().join("docs");
+        let inside = docs.join("archive.old").join("report.md");
+        // 이름이 접두로만 겹치는 형제(`archive.old2`)는 아래가 아니다
+        let sibling = docs.join("archive.old2").join("x.md");
+        for p in [&inside, &sibling] {
+            db.conn()
+                .execute(
+                    "INSERT INTO content_files(path, size, mtime) VALUES (?1, 1, 1)",
+                    [p.to_string_lossy().to_string()],
+                )
+                .unwrap();
+        }
+        assert!(has_indexed_under(&db, &docs.join("archive.old")).unwrap());
+        assert!(has_indexed_under(&db, &docs).unwrap());
+        assert!(!has_indexed_under(&db, &docs.join("archive")).unwrap());
+        assert!(!has_indexed_under(&db, &docs.join("archive.old").join("report.md")).unwrap());
     }
     use std::io::Write;
 

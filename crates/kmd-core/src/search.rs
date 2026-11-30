@@ -157,7 +157,15 @@ pub struct SearchEngine {
     /// nucleo 에 마지막으로 넣은 패턴 — `reparse` 는 같은 글자여도 처음부터 다시 매기므로(Rescore)
     /// 미완성 재검색마다 진행 중인 매칭을 버리고 새로 시작해, 항목이 아주 많으면 영영 끝나지 않았다
     last_pattern: Option<String>,
+    /// 끝난 퍼지 결과 (패턴, limit, 결과) — 최근 [`FUZZY_MEMO_LEN`] 개. 한 질의에 패턴 둘을 번갈아
+    /// 묻는 경로(원래 질의 → 한영 변환 질의)는 재검색마다 끝난 쪽을 다시 reparse 해 진행 중인 쪽을
+    /// 처음부터 다시 시작시켰다 — 항목이 아주 많으면 변환 결과가 영영 안 나오고 CPU 만 썼다.
+    /// 항목이 바뀌면([`Self::load`]) 비운다
+    fuzzy_memo: Vec<(String, usize, Vec<SearchResult>)>,
 }
+
+/// 기억해 두는 끝난 퍼지 결과 수 — 한 질의가 번갈아 묻는 패턴 수(원래·변환)
+const FUZZY_MEMO_LEN: usize = 2;
 
 /// UI 기본값 — 키 입력 한 번에 이보다 오래 멈추지 않는다
 const FUZZY_WAIT_UI: Duration = Duration::from_millis(50);
@@ -177,6 +185,7 @@ impl SearchEngine {
             fuzzy_wait: FUZZY_WAIT_UI,
             pending: false,
             last_pattern: None,
+            fuzzy_memo: Vec::new(),
         }
     }
 
@@ -247,6 +256,7 @@ impl SearchEngine {
     pub fn load(&mut self, items: Vec<IndexItem>) {
         self.nucleo.restart(true);
         self.last_pattern = None;
+        self.fuzzy_memo.clear();
         let injector = self.nucleo.injector();
         for item in &items {
             injector.push(item.clone(), |item, cols| {
@@ -322,6 +332,13 @@ impl SearchEngine {
 
     /// Fuzzy search using Nucleo
     fn search_fuzzy(&mut self, pattern: &str, limit: usize) -> Vec<SearchResult> {
+        if let Some((_, _, done)) = self
+            .fuzzy_memo
+            .iter()
+            .find(|(p, l, _)| p == pattern && *l == limit)
+        {
+            return done.clone();
+        }
         if self.last_pattern.as_deref() != Some(pattern) {
             self.nucleo.pattern.reparse(
                 0,
@@ -348,7 +365,7 @@ impl SearchEngine {
 
         let snapshot = self.nucleo.snapshot();
         let count = snapshot.matched_item_count().min(limit as u32);
-        snapshot
+        let results: Vec<SearchResult> = snapshot
             .matched_items(..count)
             .enumerate()
             .map(|(i, item)| SearchResult {
@@ -356,7 +373,13 @@ impl SearchEngine {
                 // Higher rank = higher score (first result gets highest)
                 score: count.saturating_sub(i as u32) * 10,
             })
-            .collect()
+            .collect();
+        if self.fuzzy_memo.len() >= FUZZY_MEMO_LEN {
+            self.fuzzy_memo.remove(0);
+        }
+        self.fuzzy_memo
+            .push((pattern.to_string(), limit, results.clone()));
+        results
     }
 
     /// Glob pattern filter
@@ -1024,6 +1047,37 @@ mod tests {
         assert_eq!(done.len(), 50);
         engine.clear_pending();
         assert!(!engine.is_pending());
+    }
+
+    #[test]
+    fn 두_패턴을_번갈아_물어도_미완성_쪽이_처음부터_다시_시작하지_않는다() {
+        // 한영 변환 경로: 원래 질의(끝남) → 변환 질의(미완성)를 재검색마다 번갈아 묻는다.
+        // 끝난 쪽을 다시 reparse 하면 진행 중인 매칭이 버려져 변환 결과가 영영 안 나왔다
+        let items: Vec<IndexItem> = (0..2_000)
+            .map(|i| make_item(&format!("file{i}.txt"), &format!("/d/file{i}.txt"), ""))
+            .collect();
+        let mut engine = SearchEngine::new();
+        engine.load(items);
+        engine.set_fuzzy_wait(Duration::from_secs(10));
+        let a = engine.search_with_mode(SearchMode::Fuzzy, "file1", 20);
+        assert!(!engine.is_pending());
+        let b = engine.search_with_mode(SearchMode::Fuzzy, "file2", 20);
+        assert!(!engine.is_pending());
+        // 끝난 패턴은 nucleo 를 건드리지 않는다 — 마지막 패턴(file2)이 그대로 남는다
+        let a_again = engine.search_with_mode(SearchMode::Fuzzy, "file1", 20);
+        assert_eq!(engine.last_pattern.as_deref(), Some("file2"));
+        let names = |r: &[SearchResult]| r.iter().map(|x| x.item.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&a), names(&a_again));
+        assert_eq!(
+            names(&b),
+            names(&engine.search_with_mode(SearchMode::Fuzzy, "file2", 20))
+        );
+
+        // 항목이 바뀌면 기억도 버린다
+        engine.load(vec![make_item("other.txt", "/d/other.txt", "")]);
+        assert!(engine
+            .search_with_mode(SearchMode::Fuzzy, "file1", 20)
+            .is_empty());
     }
 
     #[test]
