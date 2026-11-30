@@ -4,6 +4,8 @@ All notable changes to keymander are documented here.
 
 ## [Unreleased]
 
+## [0.22.2] — 2026-11-30
+
 ### Fixed
 - **VDI(Citrix)·잠금 화면을 거친 뒤 Caps Lock 이 켜진 채 남지 않는다** (Windows) — CapsLock 이 레이어 트리거면
   keymander 가 대문자 잠금을 막는데, 훅이 닿지 않는 잠금 화면에서 누른 CapsLock 이나 VDI 클라이언트가 키 입력 없이
