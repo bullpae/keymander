@@ -103,6 +103,9 @@ config_registry! {
     "say.enabled"                      => say.enabled, num;
     "say.card"                         => say.card, num;
     "say.pass_score"                   => say.pass_score, num;
+    "daemon.diagnostics"               => daemon.diagnostics, num;
+    "daemon.prewarm"                   => daemon.prewarm, num;
+    "daemon.capslock_watch"            => daemon.capslock_watch, text;
 }
 
 impl Config {

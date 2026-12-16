@@ -429,21 +429,30 @@ fn spawn_index_refresher(
             let _ = rebuild_full_index(&engine, &boot_cfg, true);
         }
 
+        let config_changed = crate::config_watch::subscribe();
         let mut interval_min = boot_cfg.launcher.index_refresh_minutes;
         let mut last_full = Instant::now();
         // 첫 파일 색인 갱신은 시작 10초 뒤 — 스냅숏이 없으면(업그레이드 직후 등) 여기서 만든다.
         // 전체 인덱스 캐시가 신선하면 Index::build 를 건너뛰어, 기다리면 5분 동안 옛 엔진으로 검색한다.
         let mut next_file = Instant::now() + Duration::from_secs(10);
         // 다음 할 일(파일 색인·전체 재빌드) 까지 한 번에 잔다 — 예전엔 매초 깨어나 초를 셌다.
-        // 설정(주기)은 깰 때마다 다시 읽는다. 깨는 간격이 파일 색인 주기(5·30분)를 넘지 않으므로
-        // 주기 변경도 그 안에 반영된다
+        // 설정이 바뀌면(주기 변경·끄기) 깨어나 다시 계산한다
         loop {
             let full_due =
                 (interval_min > 0).then(|| last_full + Duration::from_secs(interval_min * 60));
             let wake = full_due.map_or(next_file, |full| full.min(next_file));
-            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+            let woke_by_config = config_changed
+                .recv_timeout(wake.saturating_duration_since(Instant::now()))
+                .is_ok();
             if shutdown.load(Ordering::Relaxed) {
                 return;
+            }
+            if woke_by_config {
+                while config_changed.try_recv().is_ok() {}
+                interval_min = load_config().launcher.index_refresh_minutes;
+                if Instant::now() < next_file {
+                    continue;
+                }
             }
 
             // 새 파일 검색 엔진(docs/22): 바뀐 폴더만 다시 읽어 스냅숏 갱신 — 폴더 시각 확인이라 가볍다
@@ -481,6 +490,12 @@ fn spawn_index_refresher(
     });
 }
 
+/// `[daemon]` 옵션 반영 — 시작과 설정 변경 때
+fn apply_daemon_options(config: &Config) {
+    keybind::set_daemon_options(config.daemon.diagnostics, &config.daemon.capslock_watch);
+    crate::prewarm::set_enabled(config.daemon.prewarm);
+}
+
 /// 데몬 메인 루프
 pub fn run() -> color_eyre::Result<()> {
     // Ping 선확인은 두 프로세스가 동시에 통과할 수 있다. OS 배타 잠금을 먼저
@@ -510,6 +525,11 @@ pub fn run() -> color_eyre::Result<()> {
     // 설정 로드 (폴백 경고는 load_config 내부에서)
     let config = load_config();
     tracing::info!("설정 폴더: {}", Config::default_config_dir().display());
+    apply_daemon_options(&config);
+    // 설정 변경을 감시해 데몬 옵션·클립보드 만료(load_config 안)를 바로 반영한다.
+    // 다른 스레드(파일 감시·타이머·인덱스 리프레셔)도 각자 등록해 바뀔 때만 다시 읽는다
+    crate::config_watch::on_change(|| apply_daemon_options(&load_config()));
+    crate::config_watch::start();
 
     // 키 바인딩 엔진 시작
     let mut kb_backend = keybind::create_backend();
@@ -962,9 +982,9 @@ pub(crate) fn load_config() -> Config {
             if let Ok(mut g) = CONFIG_LOAD_ERROR.lock() {
                 *g = None;
             }
-            // 30초마다 다시 읽는 길에 실어 만료 시간 변경이 데몬 재시작 없이 반영되게 한다
+            // 설정이 바뀔 때마다 다시 읽는 길(config_watch)에 실어 만료 시간 변경이 재시작 없이 반영되게 한다
             crate::clipboard::set_expire_minutes(config.clipboard.expire_minutes);
-            // 알림·감시 스레드가 30초마다 다시 읽는다 — info 로 두면 로그의 대부분이 이 줄이다.
+            // 설정이 바뀔 때마다 여러 스레드가 다시 읽는다 — info 로 두면 로그가 이 줄로 덮인다.
             // 시작할 때 한 번은 `run_server` 가 info 로 남긴다.
             tracing::debug!("설정 로드 완료: {}", config_dir.display());
             config

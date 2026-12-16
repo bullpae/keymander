@@ -23,10 +23,17 @@ const MAX_REMINDER_WINDOWS: usize = 3;
 pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         lower_indexer_thread_priority();
-        let mut seen_config = config_stamp();
         let mut store = store();
-        let (tx, rx) = mpsc::channel::<()>();
+        let (tx, rx) = mpsc::channel::<Wake>();
         let mut watcher = watch_timers(&store, tx.clone());
+        // 폴더·시간 설정이 바뀌면 깨운다 — 예전엔 30초마다 설정 파일 시각을 봤다
+        let config_tx = std::sync::Mutex::new(tx.clone());
+        crate::config_watch::on_change(move || {
+            let _ = config_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(Wake::Config);
+        });
         let mut due = DueWatch::default();
         let mut notes = LoadCache::default();
         let mut last_scan = Instant::now() - REMINDER_SCAN;
@@ -48,12 +55,20 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
             if watcher.is_none() {
                 wait = wait.min(FALLBACK_TICK);
             }
-            if rx.recv_timeout(wait).is_ok() {
-                // 한 번 저장에 이벤트가 여럿 온다 — 몰린 것은 한 번에 처리
-                while rx.try_recv().is_ok() {}
+            let mut config_changed = false;
+            // 한 번 저장에 이벤트가 여럿 온다 — 몰린 것은 한 번에 처리
+            let mut next = rx.recv_timeout(wait).ok();
+            while let Some(wake) = next {
+                config_changed |= wake == Wake::Config;
+                next = rx.try_recv().ok();
             }
             if shutdown.load(Ordering::Relaxed) {
                 return;
+            }
+            if config_changed {
+                store = self::store();
+                watcher = watch_timers(&store, tx.clone());
+                due.reset();
             }
             let now = Local::now();
             // 하는 일은 timers.json stat 한 번이다 — 바뀌었을 때만 읽는다
@@ -69,13 +84,6 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
                 last_scan = Instant::now();
                 // 수정 시각이 거친 파일 시스템·놓친 감시 이벤트도 30초 안에는 본다
                 due.reset();
-                // 폴더·시간 설정 변경 반영. 설정 파일이 그대로면 다시 파싱하지 않는다
-                let stamp = config_stamp();
-                if stamp != seen_config {
-                    seen_config = stamp;
-                    store = self::store();
-                    watcher = watch_timers(&store, tx.clone());
-                }
                 scan_reminders(&store, &mut notes);
             }
         }
@@ -83,7 +91,14 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
 }
 
 /// timers.json 이 든 폴더를 감시해, 그 파일이 바뀌면 깨운다. 감시를 못 걸면 `None` — 매초 확인으로 돌아간다
-fn watch_timers(store: &NoteStore, tx: mpsc::Sender<()>) -> Option<notify::RecommendedWatcher> {
+/// 타이머 스레드를 깨우는 이유
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    Timers,
+    Config,
+}
+
+fn watch_timers(store: &NoteStore, tx: mpsc::Sender<Wake>) -> Option<notify::RecommendedWatcher> {
     use notify::{RecursiveMode, Watcher};
     let timers = store.timers();
     let file = timers.path().to_path_buf();
@@ -97,7 +112,7 @@ fn watch_timers(store: &NoteStore, tx: mpsc::Sender<()>) -> Option<notify::Recom
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(event) = res else {
             // 감시 오류(대기열 넘침 등) — 확인해서 손해 볼 것 없다
-            let _ = tx.send(());
+            let _ = tx.send(Wake::Timers);
             return;
         };
         // 원자적 쓰기(임시 파일 → 이름 바꾸기)도 대상 이름으로 이벤트가 온다
@@ -106,7 +121,7 @@ fn watch_timers(store: &NoteStore, tx: mpsc::Sender<()>) -> Option<notify::Recom
             .iter()
             .any(|p| p.file_name() == Some(name.as_os_str()))
         {
-            let _ = tx.send(());
+            let _ = tx.send(Wake::Timers);
         }
     })
     .ok()?;
@@ -121,12 +136,6 @@ fn watch_timers(store: &NoteStore, tx: mpsc::Sender<()>) -> Option<notify::Recom
 
 fn store() -> NoteStore {
     NoteStore::from_config(&load_config().notes)
-}
-
-fn config_stamp() -> Option<(std::time::SystemTime, u64)> {
-    let path = kmd_core::Config::default_config_dir().join(kmd_core::CONFIG_FILENAME);
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
 }
 
 fn fire(store: &NoteStore, timer: &Timer) {

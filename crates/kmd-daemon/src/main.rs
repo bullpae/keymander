@@ -7,6 +7,7 @@ mod alarms;
 mod autopilot;
 mod autostart;
 mod clipboard;
+mod config_watch;
 mod fs_watch;
 mod keybind;
 mod location;

@@ -7,7 +7,7 @@
 //! `--version` 은 창·GPU·로그 없이 버전만 찍고 끝난다.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::server::lower_indexer_thread_priority;
@@ -22,10 +22,36 @@ const SLEEP_GAP_MS: u64 = 60_000;
 /// (DarkWake, 실측 하루 50~340회). 그 사이 캐시는 그대로라 매번 데울 필요가 없다.
 const REWARM_MIN_MS: u64 = 30 * 60_000;
 
+/// `[daemon] prewarm` — 꺼져 있으면 예열 스레드가 확인도 하지 않고 켜질 때까지 잠든다
+static ENABLED: Mutex<bool> = Mutex::new(true);
+static ENABLED_CHANGED: Condvar = Condvar::new();
+
+/// 설정이 바뀌면 부른다. 켜지면 잠든 예열 스레드를 깨운다
+pub(crate) fn set_enabled(on: bool) {
+    let mut enabled = ENABLED.lock().unwrap_or_else(|e| e.into_inner());
+    if *enabled != on {
+        *enabled = on;
+        tracing::info!("런처 예열: {}", if on { "켬" } else { "끔" });
+        ENABLED_CHANGED.notify_all();
+    }
+}
+
+/// 예열이 켜질 때까지 기다린다 (켜져 있으면 바로 돌아온다)
+fn wait_enabled() {
+    let mut enabled = ENABLED.lock().unwrap_or_else(|e| e.into_inner());
+    while !*enabled {
+        enabled = ENABLED_CHANGED
+            .wait(enabled)
+            .unwrap_or_else(|e| e.into_inner());
+    }
+}
+
 pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         lower_indexer_thread_priority();
-        if !sleep_unless_shutdown(START_DELAY, &shutdown) {
+        std::thread::sleep(START_DELAY);
+        wait_enabled();
+        if shutdown.load(Ordering::Relaxed) {
             return;
         }
         warm("데몬 시작");
@@ -34,7 +60,13 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
         // 잠들었다 깼다 — 화면이 켜질 때 데운다. 덮개를 닫은 채 잠깐 깬 것(DarkWake)은 화면이 꺼져 있어
         // 건너뛴다. 예전엔 그 예열이 30분 창을 차지해, 정작 덮개를 연 진짜 복귀 때 데우지 않았다
         let mut woke = false;
-        while sleep_unless_shutdown(POLL, &shutdown) {
+        // 종료 때 이 스레드는 기다리지 않으므로(프로세스가 끝난다) 0.5초씩 쪼개 자며 종료를 볼 필요가 없다
+        loop {
+            std::thread::sleep(POLL);
+            wait_enabled();
+            if shutdown.load(Ordering::Relaxed) {
+                return;
+            }
             let now = clocks();
             woke |= slept(prev, now);
             if woke && display_awake() {
@@ -47,18 +79,6 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
             prev = now;
         }
     });
-}
-
-/// 끝까지 잤으면 true, 도중에 종료 요청이 오면 false
-fn sleep_unless_shutdown(total: Duration, shutdown: &AtomicBool) -> bool {
-    let until = Instant::now() + total;
-    while Instant::now() < until {
-        if shutdown.load(Ordering::Relaxed) {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(500).min(until - Instant::now()));
-    }
-    !shutdown.load(Ordering::Relaxed)
 }
 
 fn warm(why: &str) {

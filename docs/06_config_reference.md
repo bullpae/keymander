@@ -404,6 +404,25 @@ break_minutes = 5             # :pomo 휴식 시간
 폴더를 바꿀 때는 메모를 함께 옮기는 `kmd memo dir <폴더|off>` 를 쓴다. 정한 폴더가 없으면(드라이브 빠짐 등)
 새로 만들지 않고 알린다.
 
+### 4.10 [daemon] — 데몬 동작 옵션
+
+평소엔 기본값으로 두고, 디버깅이나 특수 환경(원격 데스크톱)에서만 바꾸는 옵션이다.
+데몬이 config.toml 변경을 감시하므로 저장하면 재시작 없이 반영된다.
+
+```toml
+[daemon]
+diagnostics = false       # 키보드 훅 지연·작업 큐 적체 진단 로그 (기본 off)
+prewarm = true            # 데몬 시작·절전 복귀 때 런처 예열
+capslock_watch = "auto"   # 새어 켜진 Caps Lock 감시: auto | on | off (Windows)
+```
+
+| 키 | 기본값 | 설명 |
+|----|--------|------|
+| diagnostics | false | 켜면 키보드 훅 콜백 지연(20ms 초과)·입력 작업 큐 적체를 `daemon.log` 에 남긴다. 키 주입 실패·훅 패닉·큐 전달 실패 같은 오류는 이 값과 무관하게 늘 남는다 |
+| prewarm | true | 데몬 시작과 절전 복귀 때 `kmd-desktop --version` 을 한 번 띄워 첫 실행 비용(백신·서명 검사)을 미리 치른다. 끄면 예열 스레드가 확인도 하지 않고 잠든다 |
+| capslock_watch | "auto" | CapsLock 이 레이어 트리거일 때 새어 켜진 대문자 잠금을 끄는 감시. `auto` = 원격 세션(Citrix·RDP)에서만 2초마다 확인하고, 로컬 PC 에선 잠금 화면·UAC 에서 돌아올 때만 확인. `on` = 늘 2초마다. `off` = 감시 안 함(CapsLock 을 누를 때·훅 재설치 때 정리는 그대로) |
+
+
 ## 5. CLI 설정 관리
 
 ### 5.1 kmd portable

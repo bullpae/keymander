@@ -1141,6 +1141,19 @@ pub trait KeyboardBackend: Send {
     fn stop(&mut self) -> Result<(), String>;
 }
 
+/// `[daemon]` 의 키보드 관련 옵션을 반영한다 — 데몬 시작과 설정 변경 때 부른다.
+/// `capslock_watch` 는 Windows 전용 (`"auto"`·`"on"`·`"off"`, 그 밖의 값은 auto).
+pub fn set_daemon_options(diagnostics: bool, capslock_watch: &str) {
+    #[cfg(windows)]
+    {
+        windows::set_daemon_options(diagnostics, capslock_watch);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (diagnostics, capslock_watch);
+    }
+}
+
 /// 쌓인 손버릇 통계를 꺼낸다 (docs/19). 훅이 없는 플랫폼(Linux 는 kanata)은 빈 목록.
 pub fn take_key_stats() -> Vec<(String, u32)> {
     #[cfg(target_os = "macos")]

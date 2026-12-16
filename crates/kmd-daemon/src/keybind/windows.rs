@@ -6,7 +6,7 @@
 use super::engine::{lock_engine, EngineState, HookLossCleanup, KeyDecision};
 use super::mouse::{MouseSink, MouseWorker};
 use super::{BindAction, KeybindConfig, KeyboardBackend, MacroStep, MouseBind, VKey};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{GetLastError, SetLastError, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
@@ -904,6 +904,69 @@ fn execute_slow_action(action: BindAction) {
 // 대응: 토글이 켜져 있으면 CapsLock press를 주입해 끈다. 켜는 방향은 절대 없다.
 // 주입 이벤트는 LLKHF_INJECTED로 우리 훅을 그대로 통과한다.
 
+/// `[daemon] diagnostics` — 훅 지연·큐 적체 진단 로그. 오류(주입 실패·패닉)는 늘 남긴다
+static DIAGNOSTICS: AtomicBool = AtomicBool::new(false);
+
+/// `[daemon] capslock_watch` — [`CapsLockWatchMode`] 의 값
+static CAPSLOCK_WATCH_MODE: AtomicU8 = AtomicU8::new(CapsLockWatchMode::Auto as u8);
+
+/// 새어 켜진 대문자 잠금을 워치독이 언제 확인하는가
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum CapsLockWatchMode {
+    /// 원격 세션(Citrix·RDP)에서만 주기 확인 — 그 밖에선 잠금 화면·UAC 에서 돌아올 때만
+    Auto = 0,
+    /// 늘 주기 확인
+    On = 1,
+    /// 워치독은 확인하지 않는다 (CapsLock 키 입력·훅 재설치 때 정리는 그대로)
+    Off = 2,
+}
+
+impl CapsLockWatchMode {
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" | "always" => Self::On,
+            "off" | "false" | "never" => Self::Off,
+            _ => Self::Auto,
+        }
+    }
+
+    fn load() -> Self {
+        match CAPSLOCK_WATCH_MODE.load(Ordering::Relaxed) {
+            1 => Self::On,
+            2 => Self::Off,
+            _ => Self::Auto,
+        }
+    }
+}
+
+pub(super) fn set_daemon_options(diagnostics: bool, capslock_watch: &str) {
+    DIAGNOSTICS.store(diagnostics, Ordering::Relaxed);
+    let mode = CapsLockWatchMode::parse(capslock_watch);
+    let before = CAPSLOCK_WATCH_MODE.swap(mode as u8, Ordering::Relaxed);
+    if before != mode as u8 {
+        tracing::info!("Caps Lock 감시: {mode:?}");
+    }
+}
+
+/// 원격 세션(Citrix ICA·RDP)인가 — 단말과 세션의 Caps Lock 토글이 따로 노는 환경
+fn is_remote_session() -> bool {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    // SAFETY: 출력 포인터는 지역 변수를 가리킨다
+    unsafe {
+        if GetSystemMetrics(SM_REMOTESESSION) != 0 {
+            return true;
+        }
+        // 원격 프로토콜 세션은 콘솔 세션이 아니다 (SM_REMOTESESSION 을 안 세우는 VDI 대비)
+        let mut session = 0u32;
+        ProcessIdToSessionId(std::process::id(), &mut session) != 0
+            && session != WTSGetActiveConsoleSessionId()
+    }
+}
+
 /// 현재 config에서 CapsLock 토글이 "도달 불가"인지 — start()에서 정한다.
 static CAPSLOCK_TOGGLE_UNREACHABLE: AtomicBool = AtomicBool::new(false);
 
@@ -1028,14 +1091,19 @@ struct CapsLockWatch {
 /// 매 점검마다 확인해, 다음 잠금 화면은 늘 꺼진 상태로 시작한다.
 /// 켜는 방향은 없다 — 끄려고 보낸 뒤에도 켜져 있으면(읽기가 틀렸을 수 있다) 기록하고 멈춘다.
 fn watch_capslock(watch: &mut CapsLockWatch) {
-    if !CAPSLOCK_TOGGLE_UNREACHABLE.load(Ordering::Relaxed)
+    let mode = CapsLockWatchMode::load();
+    if mode == CapsLockWatchMode::Off
+        || !CAPSLOCK_TOGGLE_UNREACHABLE.load(Ordering::Relaxed)
         || HOOK_REINSTALL_PENDING.load(Ordering::SeqCst)
     {
         return;
     }
     // 보안 데스크톱·권한 높은 창에는 주입이 닿지 않는다 — 거기서 켠 것은 돌아온 뒤 끈다
     let blocked = probe_blocked_reason().is_some();
-    let Some(context) = watch.step(blocked, keymap_enabled, foreground_capslock_on) else {
+    // 주기 확인은 단말과 토글이 따로 노는 원격 세션에서만 (auto). 로컬 PC 는 돌아올 때만 본다
+    let periodic = mode == CapsLockWatchMode::On || is_remote_session();
+    let Some(context) = watch.step(blocked, periodic, keymap_enabled, foreground_capslock_on)
+    else {
         return;
     };
     if send_key_press(VK_CAPITAL).is_err() {
@@ -1056,6 +1124,7 @@ impl CapsLockWatch {
     fn step(
         &mut self,
         blocked: bool,
+        periodic: bool,
         enabled: impl FnOnce() -> bool,
         read_on: impl FnOnce() -> Option<bool>,
     ) -> Option<&'static str> {
@@ -1065,8 +1134,10 @@ impl CapsLockWatch {
         }
         let context = if std::mem::take(&mut self.was_blocked) {
             "잠금·보안 화면에서 돌아옴"
-        } else {
+        } else if periodic {
             "주기 점검"
+        } else {
+            return None;
         };
         if !enabled() {
             return None;
@@ -1401,14 +1472,17 @@ fn report_hook_diagnostics(previous: &mut DiagnosticsSnapshot) {
         previous.injection_failures = injection_failures;
     }
 
+    // 아래는 성능 진단 — `[daemon] diagnostics` 가 켜졌을 때만 남긴다. 기준값은 늘 따라가 켠 순간 쌓인 것을
+    // 한꺼번에 쏟지 않는다
+    let diagnostics = DIAGNOSTICS.load(Ordering::Relaxed);
     let slow_callbacks = HOOK_SLOW_CALLBACKS.load(Ordering::Relaxed);
-    if slow_callbacks != previous.slow_callbacks {
+    if slow_callbacks != previous.slow_callbacks && diagnostics {
         tracing::warn!(
             "키보드 훅 지연 누적={slow_callbacks}, 최대={}ms",
             HOOK_MAX_LATENCY_MS.load(Ordering::Relaxed)
         );
-        previous.slow_callbacks = slow_callbacks;
     }
+    previous.slow_callbacks = slow_callbacks;
 
     let hook_panics = HOOK_PANICS.load(Ordering::Relaxed);
     if hook_panics != previous.hook_panics {
@@ -1417,18 +1491,25 @@ fn report_hook_diagnostics(previous: &mut DiagnosticsSnapshot) {
     }
 
     let fast_queue_max = FAST_QUEUE_MAX_DEPTH.load(Ordering::Relaxed);
-    if fast_queue_max >= QUEUE_WARN_DEPTH && fast_queue_max != previous.fast_queue_max {
+    if diagnostics
+        && fast_queue_max >= QUEUE_WARN_DEPTH
+        && fast_queue_max != previous.fast_queue_max
+    {
         tracing::warn!("입력 fast 큐 최대 적체={fast_queue_max}");
     }
     previous.fast_queue_max = fast_queue_max;
 
     let slow_queue_max = SLOW_QUEUE_MAX_DEPTH.load(Ordering::Relaxed);
-    if slow_queue_max >= QUEUE_WARN_DEPTH && slow_queue_max != previous.slow_queue_max {
+    if diagnostics
+        && slow_queue_max >= QUEUE_WARN_DEPTH
+        && slow_queue_max != previous.slow_queue_max
+    {
         tracing::warn!("느린 액션 큐 최대 적체={slow_queue_max}");
     }
     previous.slow_queue_max = slow_queue_max;
 
     let queue_drops = QUEUE_DROPS.load(Ordering::Relaxed);
+    // 큐 전달 실패는 동작이 버려진 것이라 진단 설정과 무관하게 남긴다
     if queue_drops != previous.queue_drops {
         tracing::warn!("입력 작업 큐 전달 실패 누적={queue_drops}");
         previous.queue_drops = queue_drops;
@@ -1986,37 +2067,74 @@ mod tests {
     fn caps_점검은_잠금_화면에서는_건드리지_않고_돌아오면_끈다() {
         let mut w = CapsLockWatch::default();
         // 잠금 화면 — 읽지도 않는다
-        assert_eq!(w.step(true, || panic!(), || panic!()), None);
+        assert_eq!(w.step(true, true, || panic!(), || panic!()), None);
         // 돌아온 직후 켜져 있으면 끈다
         assert_eq!(
-            w.step(false, || true, || Some(true)),
+            w.step(false, true, || true, || Some(true)),
             Some("잠금·보안 화면에서 돌아옴")
         );
         assert!(w.after_clear(Some(false)));
         // 그 뒤로는 주기 점검
-        assert_eq!(w.step(false, || true, || Some(true)), Some("주기 점검"));
+        assert_eq!(
+            w.step(false, true, || true, || Some(true)),
+            Some("주기 점검")
+        );
         // 꺼져 있으면 아무것도 안 한다
-        assert_eq!(w.step(false, || true, || Some(false)), None);
+        assert_eq!(w.step(false, true, || true, || Some(false)), None);
+    }
+
+    #[test]
+    fn caps_점검은_주기_확인이_꺼져도_잠금_화면에서_돌아오면_본다() {
+        // 로컬 PC(auto) — 평소엔 읽지도 않고, 잠금 화면에서 돌아온 직후에만 확인한다
+        let mut w = CapsLockWatch::default();
+        assert_eq!(
+            w.step(false, false, || true, || panic!("읽지 않는다")),
+            None
+        );
+        assert_eq!(w.step(true, false, || panic!(), || panic!()), None);
+        assert_eq!(
+            w.step(false, false, || true, || Some(true)),
+            Some("잠금·보안 화면에서 돌아옴")
+        );
+        assert!(w.after_clear(Some(false)));
+        assert_eq!(
+            w.step(false, false, || true, || panic!("읽지 않는다")),
+            None
+        );
+    }
+
+    #[test]
+    fn caps_감시_모드_값_해석() {
+        assert_eq!(CapsLockWatchMode::parse("auto"), CapsLockWatchMode::Auto);
+        assert_eq!(CapsLockWatchMode::parse(" ON "), CapsLockWatchMode::On);
+        assert_eq!(CapsLockWatchMode::parse("off"), CapsLockWatchMode::Off);
+        assert_eq!(
+            CapsLockWatchMode::parse("이상한 값"),
+            CapsLockWatchMode::Auto
+        );
     }
 
     #[test]
     fn caps_점검은_키맵이_꺼졌거나_읽지_못하면_손대지_않는다() {
         let mut w = CapsLockWatch::default();
-        assert_eq!(w.step(false, || false, || panic!("읽지 않는다")), None);
-        assert_eq!(w.step(false, || true, || None), None);
+        assert_eq!(
+            w.step(false, true, || false, || panic!("읽지 않는다")),
+            None
+        );
+        assert_eq!(w.step(false, true, || true, || None), None);
     }
 
     #[test]
     fn caps_를_껐는데도_켜져_있으면_꺼질_때까지_다시_보내지_않는다() {
         // 읽기가 틀렸다면 방금 보낸 입력이 오히려 켰을 수 있다 — 되풀이해 깜빡이지 않게 멈춘다
         let mut w = CapsLockWatch::default();
-        assert!(w.step(false, || true, || Some(true)).is_some());
+        assert!(w.step(false, true, || true, || Some(true)).is_some());
         assert!(!w.after_clear(Some(true)));
-        assert_eq!(w.step(false, || true, || Some(true)), None);
-        assert_eq!(w.step(false, || true, || Some(true)), None);
+        assert_eq!(w.step(false, true, || true, || Some(true)), None);
+        assert_eq!(w.step(false, true, || true, || Some(true)), None);
         // 사용자가 끄면 다시 지킨다
-        assert_eq!(w.step(false, || true, || Some(false)), None);
-        assert!(w.step(false, || true, || Some(true)).is_some());
+        assert_eq!(w.step(false, true, || true, || Some(false)), None);
+        assert!(w.step(false, true, || true, || Some(true)).is_some());
     }
 
     // ── CapsLock 토글 정리 대상 판정 ──

@@ -28,6 +28,32 @@ impl Default for ClipboardConfig {
     }
 }
 
+/// 데몬 동작 옵션 — 평소엔 꺼 두고 디버깅·특수 환경에서만 켜는 것들.
+/// 데몬이 config.toml 변경을 감시해 재시작 없이 반영한다.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DaemonConfig {
+    /// 키보드 훅 진단 로그(콜백 지연·작업 큐 적체·큐 전달 실패). 기본 false.
+    /// 키 주입 실패·훅 패닉 같은 오류는 이 값과 무관하게 늘 남긴다.
+    pub diagnostics: bool,
+    /// 데몬 시작·절전 복귀 때 런처를 미리 띄워 디스크 캐시를 데운다. 기본 true.
+    pub prewarm: bool,
+    /// CapsLock 이 레이어 트리거일 때 새어 켜진 대문자 잠금 감시 (Windows).
+    /// `"auto"`(기본) = 원격 세션(Citrix·RDP)에서만 2초마다, 그 밖에선 잠금 화면·UAC 에서 돌아올 때만 확인.
+    /// `"on"` = 늘 2초마다, `"off"` = 감시 안 함(CapsLock 키를 누를 때·훅 재설치 때 정리는 그대로).
+    pub capslock_watch: String,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            diagnostics: false,
+            prewarm: true,
+            capslock_watch: "auto".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct GeneralConfig {
