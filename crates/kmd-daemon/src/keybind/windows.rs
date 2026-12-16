@@ -980,6 +980,20 @@ fn clear_stray_capslock_after_install(context: &'static str) {
 /// 꺼졌는데 대문자"가 났을 때 keymander 가 토글을 건드렸는지 알 수 없었다
 static CAPSLOCK_CLEARS_IN_HOOK: AtomicU32 = AtomicU32::new(0);
 
+/// 훅이 못 본 사용자 입력이 있었다 — 그 사이 key-up 을 놓쳤을 수 있다.
+///
+/// 잠금 화면·UAC(보안 데스크톱)·관리자 권한 창으로 간 입력은 우리 훅에 오지 않는다. CapsLock 등
+/// 레이어 트리거를 쥔 채 그리로 넘어가면 엔진은 트리거를 계속 누른 것으로 알아, 돌아온 뒤 Space 만
+/// 눌러도 `Caps+Space` 가 발동했다(2026-12-16 실사고). v0.20 까지는 워치독이 이런 화면에서 프로브
+/// 실패를 훅 사망으로 오판해 재설치했고, 재설치가 엔진 상태를 비워 **우연히** 이 문제를 가렸다.
+/// v0.21.0(c0b5cec)이 그 오판 재설치를 없애면서 드러났다. 이제 워치독이 "훅이 입력을 못 봤다"를
+/// 표시하고, 돌아와 훅이 받는 첫 키 이벤트가 눌린 채 남은 상태를 정리한다 — 재설치 없이 예전
+/// 정리만 되살린다. 실제로 아직 쥐고 있다면 그 이벤트(트리거 down)가 레이어를 곧바로 다시 켠다.
+static HOOK_MISSED_INPUT: AtomicBool = AtomicBool::new(false);
+
+/// [`HOOK_MISSED_INPUT`] 로 눌린 상태를 정리한 횟수 — 콜백 대신 워치독이 로그를 남긴다
+static HELD_STATE_RESETS: AtomicU32 = AtomicU32::new(0);
+
 /// 전경 창 입력 큐 기준의 Caps Lock 토글. 워치독 스레드의 `GetKeyState` 는 키 입력을 받지 않는 자기
 /// 큐 기준이라 낡을 수 있어, 전경 스레드에 잠깐 붙어 읽는다. 못 붙으면 `None` — 판단을 미룬다
 fn foreground_capslock_on() -> Option<bool> {
@@ -1023,13 +1037,14 @@ struct CapsLockWatch {
 /// 그 사이 잠금이 걸리면 로그인 화면에 대문자가 들어갔다. 이제 일반 화면으로 돌아온 직후와 그 뒤
 /// 매 점검마다 확인해, 다음 잠금 화면은 늘 꺼진 상태로 시작한다.
 /// 켜는 방향은 없다 — 끄려고 보낸 뒤에도 켜져 있으면(읽기가 틀렸을 수 있다) 기록하고 멈춘다.
-fn watch_capslock(watch: &mut CapsLockWatch, blocked: bool) {
+fn watch_capslock(watch: &mut CapsLockWatch) {
     if !CAPSLOCK_TOGGLE_UNREACHABLE.load(Ordering::Relaxed)
         || HOOK_REINSTALL_PENDING.load(Ordering::SeqCst)
     {
         return;
     }
     // 보안 데스크톱·권한 높은 창에는 주입이 닿지 않는다 — 거기서 켠 것은 돌아온 뒤 끈다
+    let blocked = probe_blocked_reason().is_some();
     let Some(context) = watch.step(blocked, keymap_enabled, foreground_capslock_on) else {
         return;
     };
@@ -1088,62 +1103,6 @@ impl CapsLockWatch {
 
 /// Caps Lock 을 끈 뒤 반영을 확인하기까지 기다리는 시간
 const CAPSLOCK_VERIFY_MS: u64 = 100;
-
-// ── 훅이 닿지 않는 화면에서 돌아온 뒤 눌린 상태 정리 ───────────────────────────
-//
-// 레이어 트리거(CapsLock 등)를 누른 채 잠금 화면·UAC·관리자 권한 창으로 넘어가면 그 key-up 은
-// 우리 훅에 오지 않는다. 엔진은 트리거를 계속 누른 것으로 알아, 돌아온 뒤 Space 만 눌러도
-// 레이어 매핑(Caps+Space = 데스크탑 실행)이 발동하고 이동 키가 화살표가 됐다 — 트리거를 한 번 더
-// 눌렀다 떼기 전까지 (2026-12-16 실사고: 보안 데스크톱 직후 데스크탑이 2분간 15번 실행됨).
-// 대응: 그런 화면에서 일반 화면으로 돌아온 첫 점검에서, 눌린 것으로 추적 중인 상태가 있으면
-// 훅 상실과 같게 정리한다. 실제로 아직 쥐고 있다면 트리거의 오토리피트 down 이 곧 다시 켠다.
-// 돌아온 뒤에 정리하는 것은 주입해 둔 트리거 해제(chord)가 관리자 창에서는 UIPI 로 버려지기 때문.
-
-/// "전경 창 없음"은 Alt+Tab 등 화면 전환 중 잠깐 생긴다 — 훅은 계속 입력을 받으므로 판단하지 않는다
-const BLOCKED_NO_FOREGROUND: &str = "전경 창 없음(화면 전환 중)";
-
-/// 워치독의 눌린 상태 점검
-#[derive(Default)]
-struct HeldStateWatch {
-    /// 지난 점검들 사이에 훅이 닿지 않는 화면이었던 이유
-    blocked_by: Option<&'static str>,
-}
-
-impl HeldStateWatch {
-    /// 이번 점검의 차단 이유를 받아, 막 돌아왔으면 그 화면 이유를 돌려준다
-    fn step(&mut self, blocked: Option<&'static str>) -> Option<&'static str> {
-        match blocked {
-            Some(BLOCKED_NO_FOREGROUND) => None,
-            Some(reason) => {
-                self.blocked_by = Some(reason);
-                None
-            }
-            None => self.blocked_by.take(),
-        }
-    }
-}
-
-fn watch_held_state(watch: &mut HeldStateWatch, blocked: Option<&'static str>) {
-    let Some(reason) = watch.step(blocked) else {
-        return;
-    };
-    let Some(state) = HOOK_STATE.get() else {
-        return;
-    };
-    let (mut guard, recovered) = lock_engine(state);
-    let label = guard.held_state_label();
-    let cleanup = label.as_ref().map(|_| guard.on_hook_lost());
-    drop(guard);
-    if let Some(cleanup) = recovered {
-        apply_hook_loss_cleanup(cleanup);
-    }
-    if let (Some(label), Some(cleanup)) = (label, cleanup) {
-        apply_hook_loss_cleanup(cleanup);
-        tracing::warn!(
-            "{reason}에서 돌아옴: 눌린 채 남은 {label} 상태 정리 (key-up 을 놓쳤을 수 있음)"
-        );
-    }
-}
 
 fn recover_engine_after_injection_failure() {
     let mut stop_mouse = false;
@@ -1227,6 +1186,11 @@ unsafe fn keyboard_hook_proc_inner(code: i32, w_param: WPARAM, l_param: LPARAM) 
     let (mut guard, recovered) = lock_engine(state);
     if let Some(cleanup) = recovered {
         apply_hook_loss_cleanup(cleanup);
+    }
+    // 훅이 못 본 입력 뒤 첫 이벤트 — 그 사이 놓친 key-up 으로 남은 상태를 비우고 이 이벤트를 처리한다
+    if HOOK_MISSED_INPUT.swap(false, Ordering::Relaxed) && guard.held_state_label().is_some() {
+        apply_hook_loss_cleanup(guard.on_hook_lost());
+        HELD_STATE_RESETS.fetch_add(1, Ordering::Relaxed);
     }
 
     // 바인딩 판정은 순수 엔진에 위임한다. 합성 키 입력은 이 콜백 안에서 한 번의
@@ -1429,6 +1393,7 @@ struct DiagnosticsSnapshot {
     slow_queue_max: u32,
     queue_drops: u32,
     capslock_clears: u32,
+    held_state_resets: u32,
 }
 
 /// 훅 콜백에서는 원자 카운터만 갱신하고, 실제 로그 출력은 워치독에서 수행한다.
@@ -1439,6 +1404,14 @@ fn report_hook_diagnostics(previous: &mut DiagnosticsSnapshot) {
             "CapsLock 키 입력 중 켜져 있던 Caps Lock 해제 누적={capslock_clears} (CapsLock = 레이어 트리거)"
         );
         previous.capslock_clears = capslock_clears;
+    }
+
+    let held_state_resets = HELD_STATE_RESETS.load(Ordering::Relaxed);
+    if held_state_resets != previous.held_state_resets {
+        tracing::warn!(
+            "훅이 못 본 입력(잠금 화면·UAC·관리자 창) 뒤 눌린 채 남은 키 상태 정리 누적={held_state_resets}"
+        );
+        previous.held_state_resets = held_state_resets;
     }
 
     let injection_failures = INJECTION_FAILURES.load(Ordering::Relaxed);
@@ -1503,7 +1476,6 @@ fn spawn_hook_watchdog(running: Arc<AtomicBool>) -> std::thread::JoinHandle<()> 
         let mut reinstall_retry_delay = REINSTALL_RETRY_INITIAL_MS;
         let mut diagnostics = DiagnosticsSnapshot::default();
         let mut capslock = CapsLockWatch::default();
-        let mut held = HeldStateWatch::default();
         while running.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(WATCHDOG_INTERVAL_MS));
             if !running.load(Ordering::Relaxed) {
@@ -1513,9 +1485,7 @@ fn spawn_hook_watchdog(running: Arc<AtomicBool>) -> std::thread::JoinHandle<()> 
             let now = unsafe { GetTickCount() };
             report_hook_diagnostics(&mut diagnostics);
             retry_pending_synthetic_releases();
-            let blocked = probe_blocked_reason();
-            watch_held_state(&mut held, blocked);
-            watch_capslock(&mut capslock, blocked.is_some());
+            watch_capslock(&mut capslock);
 
             // 이미 재설치 실패를 확인한 상태에서는 SendInput 프로브를 다시 쏘지
             // 않는다. 유휴 타이머를 계속 갱신하지 않고 메시지만 backoff 재전송한다.
@@ -1556,6 +1526,8 @@ fn spawn_hook_watchdog(running: Arc<AtomicBool>) -> std::thread::JoinHandle<()> 
             // 프로브가 훅까지 닿지 않는 화면에서는 판단을 미룬다 — 조용한 것이
             // 훅 사망의 증거가 아니다. 같은 이유는 한 번만 기록한다.
             if let Some(reason) = probe_blocked_reason() {
+                // 사용자 입력이 훅을 거치지 않고 있다 — 돌아온 첫 이벤트가 눌린 상태를 정리한다
+                HOOK_MISSED_INPUT.store(true, Ordering::Relaxed);
                 if blocked_reason != Some(reason) {
                     tracing::info!("키보드 훅 생존 확인 보류 — {reason}");
                     blocked_reason = Some(reason);
@@ -1646,7 +1618,7 @@ fn probe_blocked_reason() -> Option<&'static str> {
             .get_or_init(|| process_is_elevated(GetCurrentProcess()).unwrap_or(false));
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
-            return Some(BLOCKED_NO_FOREGROUND);
+            return Some("전경 창 없음(화면 전환 중)");
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
@@ -2043,21 +2015,6 @@ mod tests {
         assert_eq!(w.step(false, || true, || Some(true)), Some("주기 점검"));
         // 꺼져 있으면 아무것도 안 한다
         assert_eq!(w.step(false, || true, || Some(false)), None);
-    }
-
-    #[test]
-    fn 눌린_상태_점검은_잠금_화면에서_돌아온_첫_점검에만_정리한다() {
-        let mut w = HeldStateWatch::default();
-        assert_eq!(w.step(None), None);
-        assert_eq!(w.step(Some("보안 데스크톱(UAC·잠금 화면)")), None);
-        assert_eq!(w.step(Some("관리자 권한 창이 전경")), None);
-        // 화면 전환 중은 판단하지 않고 기억도 지우지 않는다
-        assert_eq!(w.step(Some(BLOCKED_NO_FOREGROUND)), None);
-        assert_eq!(w.step(None), Some("관리자 권한 창이 전경"));
-        assert_eq!(w.step(None), None);
-        // Alt+Tab 만으로는 정리하지 않는다
-        assert_eq!(w.step(Some(BLOCKED_NO_FOREGROUND)), None);
-        assert_eq!(w.step(None), None);
     }
 
     #[test]
