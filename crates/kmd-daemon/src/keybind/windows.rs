@@ -980,6 +980,20 @@ fn clear_stray_capslock_after_install(context: &'static str) {
 /// 꺼졌는데 대문자"가 났을 때 keymander 가 토글을 건드렸는지 알 수 없었다
 static CAPSLOCK_CLEARS_IN_HOOK: AtomicU32 = AtomicU32::new(0);
 
+/// 훅이 못 본 사용자 입력이 있었다 — 그 사이 key-up 을 놓쳤을 수 있다.
+///
+/// 잠금 화면·UAC(보안 데스크톱)·관리자 권한 창으로 간 입력은 우리 훅에 오지 않는다. CapsLock 등
+/// 레이어 트리거를 쥔 채 그리로 넘어가면 엔진은 트리거를 계속 누른 것으로 알아, 돌아온 뒤 Space 만
+/// 눌러도 `Caps+Space` 가 발동했다(2026-12-16 실사고). v0.20 까지는 워치독이 이런 화면에서 프로브
+/// 실패를 훅 사망으로 오판해 재설치했고, 재설치가 엔진 상태를 비워 **우연히** 이 문제를 가렸다.
+/// v0.21.0(c0b5cec)이 그 오판 재설치를 없애면서 드러났다. 이제 워치독이 "훅이 입력을 못 봤다"를
+/// 표시하고, 돌아와 훅이 받는 첫 키 이벤트가 눌린 채 남은 상태를 정리한다 — 재설치 없이 예전
+/// 정리만 되살린다. 실제로 아직 쥐고 있다면 그 이벤트(트리거 down)가 레이어를 곧바로 다시 켠다.
+static HOOK_MISSED_INPUT: AtomicBool = AtomicBool::new(false);
+
+/// [`HOOK_MISSED_INPUT`] 로 눌린 상태를 정리한 횟수 — 콜백 대신 워치독이 로그를 남긴다
+static HELD_STATE_RESETS: AtomicU32 = AtomicU32::new(0);
+
 /// 전경 창 입력 큐 기준의 Caps Lock 토글. 워치독 스레드의 `GetKeyState` 는 키 입력을 받지 않는 자기
 /// 큐 기준이라 낡을 수 있어, 전경 스레드에 잠깐 붙어 읽는다. 못 붙으면 `None` — 판단을 미룬다
 fn foreground_capslock_on() -> Option<bool> {
@@ -1172,6 +1186,11 @@ unsafe fn keyboard_hook_proc_inner(code: i32, w_param: WPARAM, l_param: LPARAM) 
     let (mut guard, recovered) = lock_engine(state);
     if let Some(cleanup) = recovered {
         apply_hook_loss_cleanup(cleanup);
+    }
+    // 훅이 못 본 입력 뒤 첫 이벤트 — 그 사이 놓친 key-up 으로 남은 상태를 비우고 이 이벤트를 처리한다
+    if HOOK_MISSED_INPUT.swap(false, Ordering::Relaxed) && guard.held_state_label().is_some() {
+        apply_hook_loss_cleanup(guard.on_hook_lost());
+        HELD_STATE_RESETS.fetch_add(1, Ordering::Relaxed);
     }
 
     // 바인딩 판정은 순수 엔진에 위임한다. 합성 키 입력은 이 콜백 안에서 한 번의
@@ -1374,6 +1393,7 @@ struct DiagnosticsSnapshot {
     slow_queue_max: u32,
     queue_drops: u32,
     capslock_clears: u32,
+    held_state_resets: u32,
 }
 
 /// 훅 콜백에서는 원자 카운터만 갱신하고, 실제 로그 출력은 워치독에서 수행한다.
@@ -1384,6 +1404,14 @@ fn report_hook_diagnostics(previous: &mut DiagnosticsSnapshot) {
             "CapsLock 키 입력 중 켜져 있던 Caps Lock 해제 누적={capslock_clears} (CapsLock = 레이어 트리거)"
         );
         previous.capslock_clears = capslock_clears;
+    }
+
+    let held_state_resets = HELD_STATE_RESETS.load(Ordering::Relaxed);
+    if held_state_resets != previous.held_state_resets {
+        tracing::warn!(
+            "훅이 못 본 입력(잠금 화면·UAC·관리자 창) 뒤 눌린 채 남은 키 상태 정리 누적={held_state_resets}"
+        );
+        previous.held_state_resets = held_state_resets;
     }
 
     let injection_failures = INJECTION_FAILURES.load(Ordering::Relaxed);
@@ -1498,6 +1526,8 @@ fn spawn_hook_watchdog(running: Arc<AtomicBool>) -> std::thread::JoinHandle<()> 
             // 프로브가 훅까지 닿지 않는 화면에서는 판단을 미룬다 — 조용한 것이
             // 훅 사망의 증거가 아니다. 같은 이유는 한 번만 기록한다.
             if let Some(reason) = probe_blocked_reason() {
+                // 사용자 입력이 훅을 거치지 않고 있다 — 돌아온 첫 이벤트가 눌린 상태를 정리한다
+                HOOK_MISSED_INPUT.store(true, Ordering::Relaxed);
                 if blocked_reason != Some(reason) {
                     tracing::info!("키보드 훅 생존 확인 보류 — {reason}");
                     blocked_reason = Some(reason);
