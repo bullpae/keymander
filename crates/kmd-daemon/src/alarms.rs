@@ -5,7 +5,7 @@
 //! 알림은 `kmd-desktop --alert` 창이다 — OS 알림은 방해 금지 모드에 막힌다.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use chrono::Local;
@@ -14,7 +14,8 @@ use kmd_core::notes::{due_reminders, LoadCache, NoteStore};
 
 use crate::server::{load_config, lower_indexer_thread_priority};
 
-const TICK: Duration = Duration::from_secs(1);
+/// 타이머 파일 감시가 안 될 때(폴더 없음·감시 실패)만 쓰는 확인 간격 — 예전엔 늘 매초 확인했다
+const FALLBACK_TICK: Duration = Duration::from_secs(1);
 const REMINDER_SCAN: Duration = Duration::from_secs(30);
 /// 리마인더가 한꺼번에 이보다 많으면 창 하나로 묶는다
 const MAX_REMINDER_WINDOWS: usize = 3;
@@ -24,13 +25,38 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
         lower_indexer_thread_priority();
         let mut seen_config = config_stamp();
         let mut store = store();
+        let (tx, rx) = mpsc::channel::<()>();
+        let mut watcher = watch_timers(&store, tx.clone());
         let mut due = DueWatch::default();
         let mut notes = LoadCache::default();
         let mut last_scan = Instant::now() - REMINDER_SCAN;
-        while !shutdown.load(Ordering::Relaxed) {
-            std::thread::sleep(TICK);
+        loop {
+            // 다음 타이머 끝·리마인더 확인 중 이른 쪽까지 잔다. 런처가 타이머를 걸면(timers.json 변경)
+            // 감시가 바로 깨운다 — 예전엔 이걸 알려고 매초 깨어나 파일 시각을 봤다
+            let now_ms = Local::now().timestamp_millis();
+            let mut wait = REMINDER_SCAN.saturating_sub(last_scan.elapsed());
+            match due.next_due_ms() {
+                Some(next) => {
+                    wait = wait.min(Duration::from_millis(
+                        next.saturating_sub(now_ms).max(0) as u64
+                    ))
+                }
+                // 파일을 아직 읽지 않았다(시작·방금 울림) — 바로 읽는다
+                None if !due.is_loaded() => wait = Duration::ZERO,
+                None => {}
+            }
+            if watcher.is_none() {
+                wait = wait.min(FALLBACK_TICK);
+            }
+            if rx.recv_timeout(wait).is_ok() {
+                // 한 번 저장에 이벤트가 여럿 온다 — 몰린 것은 한 번에 처리
+                while rx.try_recv().is_ok() {}
+            }
+            if shutdown.load(Ordering::Relaxed) {
+                return;
+            }
             let now = Local::now();
-            // 매초 하는 일은 timers.json stat 한 번이다 — 바뀌었을 때만 읽는다
+            // 하는 일은 timers.json stat 한 번이다 — 바뀌었을 때만 읽는다
             match due.take_due(&store.timers(), now.timestamp_millis()) {
                 Ok(due) => {
                     for timer in due {
@@ -41,18 +67,56 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
             }
             if last_scan.elapsed() >= REMINDER_SCAN {
                 last_scan = Instant::now();
-                // 수정 시각이 거친 파일 시스템에서 놓친 변경도 30초 안에는 본다
+                // 수정 시각이 거친 파일 시스템·놓친 감시 이벤트도 30초 안에는 본다
                 due.reset();
                 // 폴더·시간 설정 변경 반영. 설정 파일이 그대로면 다시 파싱하지 않는다
                 let stamp = config_stamp();
                 if stamp != seen_config {
                     seen_config = stamp;
                     store = self::store();
+                    watcher = watch_timers(&store, tx.clone());
                 }
                 scan_reminders(&store, &mut notes);
             }
         }
     });
+}
+
+/// timers.json 이 든 폴더를 감시해, 그 파일이 바뀌면 깨운다. 감시를 못 걸면 `None` — 매초 확인으로 돌아간다
+fn watch_timers(store: &NoteStore, tx: mpsc::Sender<()>) -> Option<notify::RecommendedWatcher> {
+    use notify::{RecursiveMode, Watcher};
+    let timers = store.timers();
+    let file = timers.path().to_path_buf();
+    let dir = file.parent()?.to_path_buf();
+    let name = file.file_name()?.to_os_string();
+    // 캐시 폴더의 timers.json 은 우리 폴더라 없으면 만든다(감시하려면 있어야 한다).
+    // 메모 폴더 안 `.timers.json` 이면 사용자 폴더라 만들지 않는다 — 없으면 매초 확인으로
+    if name == "timers.json" {
+        let _ = std::fs::create_dir_all(&dir);
+    }
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(event) = res else {
+            // 감시 오류(대기열 넘침 등) — 확인해서 손해 볼 것 없다
+            let _ = tx.send(());
+            return;
+        };
+        // 원자적 쓰기(임시 파일 → 이름 바꾸기)도 대상 이름으로 이벤트가 온다
+        if event
+            .paths
+            .iter()
+            .any(|p| p.file_name() == Some(name.as_os_str()))
+        {
+            let _ = tx.send(());
+        }
+    })
+    .ok()?;
+    match watcher.watch(&dir, RecursiveMode::NonRecursive) {
+        Ok(()) => Some(watcher),
+        Err(e) => {
+            tracing::info!("타이머 파일 감시 실패 — 매초 확인: {e}");
+            None
+        }
+    }
 }
 
 fn store() -> NoteStore {

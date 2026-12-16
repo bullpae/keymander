@@ -258,6 +258,10 @@ impl<T: Copy + Eq> PendingReleases<T> {
     fn items(&self) -> Vec<T> {
         self.entries.iter().map(|entry| entry.item).collect()
     }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 fn lock_pending<T>(
@@ -1736,8 +1740,16 @@ impl KeyboardBackend for WindowsKeyboardBackend {
             let mut pressed_buttons = lock_pending(pending_mouse_releases()).items();
 
             loop {
-                match fast_rx.recv_timeout(std::time::Duration::from_millis(MOUSE_RELEASE_RETRY_MS))
-                {
+                // 재시도할 마우스 button-up 이 있을 때만 짧게 깨어난다. 평소엔 작업이 올 때까지 잠든다 —
+                // 예전엔 할 일이 없어도 25ms 마다(초당 40번) 깨어났다. 재시도 대상은 이 스레드만 기록한다
+                let received = if lock_pending(pending_mouse_releases()).is_empty() {
+                    fast_rx
+                        .recv()
+                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                } else {
+                    fast_rx.recv_timeout(std::time::Duration::from_millis(MOUSE_RELEASE_RETRY_MS))
+                };
+                match received {
                     Ok(job) => {
                         FAST_QUEUE_DEPTH.fetch_sub(1, Ordering::Relaxed);
                         match job {

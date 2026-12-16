@@ -312,20 +312,21 @@ fn spawn_key_stats_saver(shutdown: Arc<AtomicBool>) {
     const SAVE: Duration = Duration::from_secs(60);
     const SYNC: Duration = Duration::from_secs(300);
     std::thread::spawn(move || {
-        let mut last_save = Instant::now();
         let mut last_sync = Instant::now();
         // DB 는 한 번 열어 두고 실패했을 때만 다시 연다 — 매분 열면 마이그레이션 확인·PRAGMA 를 되풀이한다
         let mut db = None;
-        while !shutdown.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_secs(1));
-            if last_save.elapsed() >= SAVE {
-                last_save = Instant::now();
-                let sync = last_sync.elapsed() >= SYNC;
-                if sync {
-                    last_sync = Instant::now();
-                }
-                save_key_stats(&mut db, sync);
+        // 저장 주기만큼 한 번에 잔다 — 예전엔 매초 깨어나 시각만 보고 다시 잤다. 종료 때 남은 통계는
+        // run() 이 직접 저장하므로 이 스레드가 종료를 빨리 알아챌 필요는 없다
+        loop {
+            std::thread::sleep(SAVE);
+            if shutdown.load(Ordering::Relaxed) {
+                return;
             }
+            let sync = last_sync.elapsed() >= SYNC;
+            if sync {
+                last_sync = Instant::now();
+            }
+            save_key_stats(&mut db, sync);
         }
     });
 }
@@ -428,31 +429,27 @@ fn spawn_index_refresher(
             let _ = rebuild_full_index(&engine, &boot_cfg, true);
         }
 
-        let mut elapsed_secs: u64 = 0;
         let mut interval_min = boot_cfg.launcher.index_refresh_minutes;
+        let mut last_full = Instant::now();
         // 첫 파일 색인 갱신은 시작 10초 뒤 — 스냅숏이 없으면(업그레이드 직후 등) 여기서 만든다.
         // 전체 인덱스 캐시가 신선하면 Index::build 를 건너뛰어, 기다리면 5분 동안 옛 엔진으로 검색한다.
-        let mut since_file_refresh: u64 = FILE_INDEX_REFRESH_SECS.saturating_sub(10);
-        let mut file_refreshed = false;
+        let mut next_file = Instant::now() + Duration::from_secs(10);
+        // 다음 할 일(파일 색인·전체 재빌드) 까지 한 번에 잔다 — 예전엔 매초 깨어나 초를 셌다.
+        // 설정(주기)은 깰 때마다 다시 읽는다. 깨는 간격이 파일 색인 주기(5·30분)를 넘지 않으므로
+        // 주기 변경도 그 안에 반영된다
         loop {
+            let full_due =
+                (interval_min > 0).then(|| last_full + Duration::from_secs(interval_min * 60));
+            let wake = full_due.map_or(next_file, |full| full.min(next_file));
+            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
             if shutdown.load(Ordering::Relaxed) {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            elapsed_secs += 1;
-            since_file_refresh += 1;
 
             // 새 파일 검색 엔진(docs/22): 바뀐 폴더만 다시 읽어 스냅숏 갱신 — 폴더 시각 확인이라 가볍다
             // 첫 갱신(스냅숏이 없으면 만든다)은 감시와 무관하게 시작 10초 뒤
-            let file_period = if file_refreshed && crate::fs_watch::fully_watched() {
-                FILE_INDEX_REFRESH_WATCHED_SECS
-            } else {
-                FILE_INDEX_REFRESH_SECS
-            };
-            if since_file_refresh >= file_period {
-                since_file_refresh = 0;
-                file_refreshed = true;
-                let cfg = load_config();
+            let cfg = load_config();
+            if Instant::now() >= next_file {
                 if cfg.launcher.file_search.enabled() {
                     match kmd_core::filesearch::refresh(&cfg.launcher) {
                         Ok(Some(s)) => tracing::info!(
@@ -465,18 +462,20 @@ fn spawn_index_refresher(
                         Err(e) => tracing::warn!("파일 색인 갱신 실패: {e}"),
                     }
                 }
+                let file_period = if crate::fs_watch::fully_watched() {
+                    FILE_INDEX_REFRESH_WATCHED_SECS
+                } else {
+                    FILE_INDEX_REFRESH_SECS
+                };
+                next_file = Instant::now() + Duration::from_secs(file_period);
             }
 
-            // 1분마다 설정 재로드 — 주기 변경/비활성화를 재시작 없이 반영
-            if elapsed_secs.is_multiple_of(60) {
-                interval_min = load_config().launcher.index_refresh_minutes;
-            }
-            if interval_min == 0 || elapsed_secs < interval_min * 60 {
+            // 주기 변경/비활성화를 재시작 없이 반영
+            interval_min = cfg.launcher.index_refresh_minutes;
+            if interval_min == 0 || last_full.elapsed() < Duration::from_secs(interval_min * 60) {
                 continue;
             }
-            elapsed_secs = 0;
-
-            let cfg = load_config();
+            last_full = Instant::now();
             let _ = rebuild_full_index(&engine, &cfg, true);
         }
     });
