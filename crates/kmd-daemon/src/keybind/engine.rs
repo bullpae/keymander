@@ -401,6 +401,33 @@ impl EngineState {
         cleanup
     }
 
+    /// 눌린 채로 추적 중인 것이 있으면 그 종류(로그용) — 없으면 `None`.
+    ///
+    /// 훅이 닿지 않는 화면(잠금 화면·UAC·관리자 창)에서 돌아왔을 때 어댑터가 정리 여부를
+    /// 판단하는 데 쓴다. 키 값은 담지 않는다(레이어 이름만).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn held_state_label(&self) -> Option<String> {
+        if let Some(idx) = self.active_layer {
+            let name = self
+                .config
+                .layers
+                .get(idx)
+                .map(|l| l.name.as_str())
+                .unwrap_or("?");
+            return Some(format!("레이어 {name}"));
+        }
+        if self.active_tap_hold.is_some() {
+            return Some("tap-hold".into());
+        }
+        if !self.mouse_keys_held.is_empty() {
+            return Some("마우스 키".into());
+        }
+        if !self.modifiers_held.is_empty() {
+            return Some("수정자".into());
+        }
+        None
+    }
+
     /// 어댑터의 합성 입력이 실패했을 때 이미 계산 과정에서 전진한 일시 상태를
     /// 되돌린다. 물리 modifier 추적과 이미 소비한 keyup 억제 상태는 보존하고,
     /// 실제로 주입되지 않은 chord/tap-hold 및 레이어 실행 상태만 정리한다.
@@ -2080,6 +2107,24 @@ mod tests {
         e.sync_modifier_flags(false, true, false, false);
         assert!(!e.is_modifier_held(VKey::LShift));
         assert!(e.is_modifier_held(VKey::LCtrl), "플래그 켜진 수정자는 유지");
+    }
+
+    #[test]
+    fn 눌린_상태_라벨은_레이어를_먼저_알리고_정리하면_비운다() {
+        let mut e = EngineState::new(layer_config());
+        assert_eq!(e.held_state_label(), None);
+        e.process_key(VKey::LShift, true, 0);
+        assert_eq!(e.held_state_label().as_deref(), Some("수정자"));
+        e.process_key(VKey::LAlt, true, 10); // 레이어 활성
+        assert!(e.held_state_label().unwrap().starts_with("레이어 "));
+
+        // 트리거 up 을 놓친 채 정리 — 이후 매핑 키는 일반 키
+        e.on_hook_lost();
+        assert_eq!(e.held_state_label(), None);
+        assert!(matches!(
+            e.process_key(VKey::H, true, 100),
+            KeyDecision::PassThrough
+        ));
     }
 
     #[test]
