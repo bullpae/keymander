@@ -194,6 +194,11 @@ impl TimerStore {
         Self { path: path.into() }
     }
 
+    /// 타이머 파일 경로 — 데몬이 이 파일의 변경을 감시한다
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     fn read(path: &Path) -> State {
         // 타이머는 잃어도 다시 걸면 되는 값이라 깨진 파일 때문에 멈추지 않는다
         std::fs::read(path)
@@ -336,6 +341,16 @@ impl DueWatch {
         self.seen = None;
     }
 
+    /// 마지막으로 읽은 파일 기준 가장 이른 끝 시각. 아직 읽지 않았거나(`reset` 직후) 타이머가 없으면 `None`
+    pub fn next_due_ms(&self) -> Option<i64> {
+        self.seen.and(self.next_ms)
+    }
+
+    /// 파일을 읽어 둔 상태인가 — `reset` 직후·처음엔 false
+    pub fn is_loaded(&self) -> bool {
+        self.seen.is_some()
+    }
+
     pub fn take_due(&mut self, store: &TimerStore, now_ms: i64) -> Result<Vec<Timer>, String> {
         let stamp = file_stamp(&store.path);
         if self.seen != Some(stamp) {
@@ -397,6 +412,20 @@ mod tests {
         let (d, s) = store();
         assert!(s.take_due(0).unwrap().is_empty());
         assert!(!d.path().join("timers.json").exists());
+    }
+
+    #[test]
+    fn 다음_끝_시각은_읽은_뒤에만_알려준다() {
+        let (_d, s) = store();
+        let mut w = DueWatch::default();
+        assert!(!w.is_loaded());
+        assert_eq!(w.next_due_ms(), None);
+        s.add(Kind::Timer, "", 60, None, 1_000).unwrap();
+        assert!(w.take_due(&s, 1_000).unwrap().is_empty());
+        assert!(w.is_loaded());
+        assert_eq!(w.next_due_ms(), Some(61_000));
+        w.reset();
+        assert_eq!(w.next_due_ms(), None);
     }
 
     #[test]

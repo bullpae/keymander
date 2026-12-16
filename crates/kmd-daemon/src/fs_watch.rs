@@ -33,9 +33,10 @@ const CONTENT_MAX_DELAY: Duration = Duration::from_secs(60);
 const FILE_DEBOUNCE: Duration = Duration::from_secs(1);
 const FILE_MIN_INTERVAL: Duration = Duration::from_secs(3);
 const FILE_MAX_DELAY: Duration = Duration::from_secs(15);
-const CONFIG_RELOAD: Duration = Duration::from_secs(60);
-/// 사라진 검색 폴더가 다시 나타났는지 확인하는 간격
+/// 사라진 검색 폴더가 다시 나타났는지 확인하는 간격 — 감시하지 못한 폴더가 있을 때만
 const RECHECK: Duration = Duration::from_secs(10);
+/// 검색 폴더를 모두 감시 중일 때 폴더가 사라졌는지 확인하는 간격. 감시 오류는 이벤트로 바로 확인한다
+const RECHECK_ALL_WATCHED: Duration = Duration::from_secs(5 * 60);
 /// 볼륨 분리 알림 뒤 그 볼륨을 다시 감시하지 않는 시간 — 분리가 취소되면(다른 프로그램이 잡고 있음) 이 뒤에 다시 건다
 #[cfg(windows)]
 const RELEASE_HOLD: Duration = Duration::from_secs(15);
@@ -79,6 +80,10 @@ pub(crate) enum Msg {
     /// 볼륨이 새로 붙었다
     #[cfg(windows)]
     VolumeArrived,
+    /// config.toml 이 바뀌었다 ([`crate::config_watch`])
+    Config,
+    /// 감시 오류 — 감시 중인 폴더가 사라졌을 수 있다
+    Recheck,
 }
 
 /// 사라진 점 이름 경로(`archive.old`) 아래에 본문 인덱스 문서가 있었는가. DB 를 못 열면 있었다고 본다 —
@@ -205,6 +210,33 @@ fn set_roots(roots: &Mutex<Roots>, cfg: &Config) {
     tracing::info!("파일 감시: 검색 폴더 {n}개");
 }
 
+/// 감시하지 못한 검색 폴더가 있는가 (없는 폴더·분리 대기 중인 볼륨) — 있으면 자주 다시 확인한다
+fn any_unwatched(roots: &Mutex<Roots>) -> bool {
+    with_roots(roots, |r| r.watched.len() < r.desired.len())
+}
+
+/// 모아 둔 변경을 반영할 수 있는 가장 이른 시각 — 잠잠해졌거나(`quiet`) 너무 오래 미뤘고(`starved`),
+/// 직전 반영에서 최소 간격이 지났을 때(`ready`)
+fn flush_at(quiet: Instant, starved: Instant, ready: Instant) -> Instant {
+    quiet.min(starved).max(ready)
+}
+
+/// 루프가 다음에 깨어날 이유들
+struct Wakeups {
+    content: Option<Instant>,
+    file: Option<Instant>,
+    recheck: Instant,
+}
+
+/// 가장 이른 깨울 시각까지 남은 시간
+fn next_wake(w: &Wakeups) -> Duration {
+    let at = [w.content, w.file]
+        .into_iter()
+        .flatten()
+        .fold(w.recheck, Instant::min);
+    at.saturating_duration_since(Instant::now())
+}
+
 /// 감시 목록을 잠그고 `f` — 잠근 쪽이 패닉했어도 목록은 그대로 쓸 수 있다
 fn with_roots<T>(roots: &Mutex<Roots>, f: impl FnOnce(&mut Roots) -> T) -> T {
     f(&mut roots.lock().unwrap_or_else(|e| e.into_inner()))
@@ -262,6 +294,8 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
         let watcher =
             match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 let Ok(event) = res else {
+                    // 감시 중인 폴더가 사라지면(드라이브 분리 등) 오류로 온다 — 루프가 바로 확인한다
+                    let _ = event_tx.try_send(Msg::Recheck);
                     return;
                 };
                 let msg = if event.need_rescan() {
@@ -307,6 +341,11 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
         set_roots(&roots, &config);
         #[cfg(windows)]
         volume_events::spawn(roots.clone(), tx.clone());
+        // 설정은 바뀔 때만 다시 읽는다 — 예전엔 60초마다 읽었다
+        let config_tx = tx.clone();
+        crate::config_watch::on_change(move || {
+            let _ = config_tx.try_send(Msg::Config);
+        });
         drop(tx);
         let own = kmd_core::filesearch::data_dirs();
 
@@ -320,8 +359,9 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
         let mut file_first_event = Instant::now();
         let mut file_event = Instant::now();
         let mut file_apply = Instant::now();
-        let mut last_config_load = Instant::now();
+        let mut config_changed = false;
         let mut last_recheck = Instant::now();
+        let mut force_recheck = false;
         let mut content_allowed = kmd_core::content_index::allowed_extensions(&config.launcher);
         let mut content_roots = config.launcher.effective_search_paths();
         let publish_filter = |roots: &[PathBuf], allowed: &HashSet<String>| {
@@ -336,6 +376,30 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
             if shutdown.load(Ordering::Relaxed) {
                 return;
             }
+            // 다음 할 일(모아 둔 변경 반영·폴더 재확인)까지 잔다. 예전엔 할 일이 없어도 0.5초마다 깨어났다
+            let wait = next_wake(&Wakeups {
+                // 아래 반영 조건과 같은 식이다: (잠잠함 또는 너무 오래 미룸) 그리고 최소 간격
+                content: (config.launcher.content_search.enabled && content_dirty).then(|| {
+                    flush_at(
+                        content_event + CONTENT_DEBOUNCE,
+                        content_sync + CONTENT_MAX_DELAY,
+                        content_sync + CONTENT_MIN_INTERVAL,
+                    )
+                }),
+                file: (file_rescan || !file_dirty.is_empty()).then(|| {
+                    flush_at(
+                        file_event + FILE_DEBOUNCE,
+                        file_first_event + FILE_MAX_DELAY,
+                        file_apply + FILE_MIN_INTERVAL,
+                    )
+                }),
+                recheck: last_recheck
+                    + if any_unwatched(&roots) {
+                        RECHECK
+                    } else {
+                        RECHECK_ALL_WATCHED
+                    },
+            });
             let mut on_event = |dirty: &mut HashSet<PathBuf>, rescan: bool, content: bool| {
                 let now = Instant::now();
                 if content {
@@ -348,7 +412,7 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
                 file_event = now;
                 file_rescan |= rescan;
             };
-            match rx.recv_timeout(Duration::from_millis(500)) {
+            match rx.recv_timeout(wait) {
                 Ok(Msg::Paths(paths)) => {
                     let dirs: Vec<PathBuf> =
                         paths.iter().filter_map(|p| dirty_dir(p, &own)).collect();
@@ -374,6 +438,8 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
                         on_event(&mut file_dirty, true, true);
                     }
                 }
+                Ok(Msg::Config) => config_changed = true,
+                Ok(Msg::Recheck) => force_recheck = true,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -383,8 +449,7 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
                 on_event(&mut file_dirty, true, content);
             }
 
-            if last_config_load.elapsed() >= CONFIG_RELOAD {
-                last_config_load = Instant::now();
+            if std::mem::take(&mut config_changed) {
                 let fresh = load_config();
                 let rewatch = watch_paths(&fresh) != watch_paths(&config);
                 config = fresh;
@@ -395,7 +460,12 @@ pub(crate) fn spawn(shutdown: Arc<AtomicBool>) {
                     set_roots(&roots, &config);
                 }
             }
-            if last_recheck.elapsed() >= RECHECK {
+            let recheck_every = if any_unwatched(&roots) {
+                RECHECK
+            } else {
+                RECHECK_ALL_WATCHED
+            };
+            if std::mem::take(&mut force_recheck) || last_recheck.elapsed() >= recheck_every {
                 last_recheck = Instant::now();
                 // 다시 마운트된 검색 폴더 — 꺼져 있던 동안의 변경은 이벤트가 없으니 훑는다
                 // 본문도 같이 — 꺼져 있던 사이 바뀐 문서가 있다 (Windows VolumeArrived 와 같게)
@@ -576,6 +646,36 @@ mod volume_events {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 반영_시각은_잠잠함_또는_한도_중_이른_쪽이되_최소_간격_뒤() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        // 잠잠해지는 쪽이 먼저
+        assert_eq!(flush_at(t + s(1), t + s(15), t), t + s(1));
+        // 이벤트가 계속 와도 한도에선 반영
+        assert_eq!(flush_at(t + s(30), t + s(15), t), t + s(15));
+        // 직전 반영 직후면 최소 간격까지 미룬다
+        assert_eq!(flush_at(t + s(1), t + s(15), t + s(3)), t + s(3));
+    }
+
+    #[test]
+    fn 할_일이_없으면_폴더_재확인까지_잔다() {
+        let later = Instant::now() + Duration::from_secs(300);
+        let w = Wakeups {
+            content: None,
+            file: None,
+            recheck: later,
+        };
+        assert!(next_wake(&w) > Duration::from_secs(290));
+        let soon = Instant::now() + Duration::from_secs(2);
+        let w = Wakeups {
+            content: None,
+            file: Some(soon),
+            recheck: later,
+        };
+        assert!(next_wake(&w) <= Duration::from_secs(2));
+    }
 
     #[test]
     fn 드라이브_문자() {

@@ -26,8 +26,8 @@ pub fn default_user_folders() -> Vec<PathBuf> {
     defaults::default_search_paths()
 }
 pub use types::{
-    ClipboardConfig, ContentSearchConfig, CustomWebService, FileSearchConfig, GeneralConfig,
-    KeybindingsConfig, KindWeights, LauncherConfig, PromptTemplate,
+    ClipboardConfig, ContentSearchConfig, CustomWebService, DaemonConfig, FileSearchConfig,
+    GeneralConfig, KeybindingsConfig, KindWeights, LauncherConfig, PromptTemplate,
 };
 
 /// Top-level configuration
@@ -42,6 +42,8 @@ pub struct Config {
     pub say: crate::say::SayConfig,
     /// `:m` 메모 (docs/23)
     pub notes: crate::notes::NotesConfig,
+    /// 데몬 동작 옵션 (`[daemon]`)
+    pub daemon: DaemonConfig,
 
     /// Config file path (excluded from serialization)
     #[serde(skip)]
