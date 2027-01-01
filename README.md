@@ -21,8 +21,10 @@ keymander was built to end those three departures:
    even Ctrl — all reachable without moving your hands, via hold-layers and
    tap-hold keys inspired by Vim and the HHKB.
 3. **The departure between operating systems.** The same keymap, the same
-   launcher, the same finger movements on Windows, macOS, and Linux. Sit down
-   anywhere; your hands already know what to do.
+   launcher, the same finger movements on Windows and macOS (on Linux the
+   launcher and TUI are the same, and the keymap goes through kanata — see
+   [Platform support](#platform-support)). Sit down anywhere; your hands
+   already know what to do.
 
 It fits in a single ~3MB binary. No Electron, no runtime, no ceremony.
 
@@ -63,16 +65,26 @@ To make summoning instant, bind a global hotkey to `kmd-desktop`
 Reading a feature list teaches nothing; your fingers have to feel the intent.
 Each mission below is a real work situation. Do it, then run the self-check.
 
-First, activate the keymap (this enables missions 2–4):
+First, activate the keymap (this enables missions 2–4). Pick **one** backend
+per machine:
 
 ```bash
-kmd keymap init vim-nav    # install the vim-nav preset
-kmd keymap start           # start it (kanata backend)
+# Windows / macOS — the built-in daemon (no extra install)
+kmd daemon start           # Windows registers login autostart on first run
+kmd daemon install         # macOS: register at login (needs Accessibility, see below)
+
+# Linux — the daemon has no key hook here, so use kanata
+kmd keymap init vim-nav    # write the vim-nav .kbd profile
+kmd keymap start           # start kanata with it
 ```
 
-> Backends: [kanata](https://github.com/jtroo/kanata) works on all three OSes
-> and is the only path on Linux. On Windows/macOS the built-in daemon
-> (`kmd daemon start`) provides the same mappings natively, without kanata.
+> Backends: the built-in daemon hooks the keyboard on **Windows and macOS
+> only**. On Linux it still runs (timers, index refresh, clipboard history) but
+> remaps nothing; [kanata](https://github.com/jtroo/kanata) is the only keymap
+> path there. Don't run kanata and the daemon's keymap at the same time on one
+> machine — every key would be remapped twice. The kanata preset has the same
+> CapsLock/RAlt layers but no `Alt+Space` hotkey (use `CapsLock+Space`), and
+> its word jumps are `Ctrl+←/→`, which switch Spaces on macOS.
 
 ### Mission 1 — Summon, don't search
 
@@ -111,17 +123,18 @@ hit all day if you type in two languages.*
 | Do | Keys |
 |----|------|
 | The whole nav layer (Mission 2) | hold `CapsLock` |
-| Toggle input source (한/영) | tap `CapsLock` |
+| Toggle input source (한/영) | short tap of `RAlt` — the physical 한/영 key on Korean keyboards (`Shift+Space` also works) |
 
 The strongest position on the keyboard (home row, left pinky) stops being
 wasted on a lock key. And because the trigger is not a modifier, no app's
 `Alt`/`Ctrl` shortcut is ever shadowed — vim-nav stays on while every native
-shortcut keeps working. Prefer the HHKB-style Ctrl mod-tap instead? Set the
-trigger back to `LAlt` and CapsLock becomes tap = CapsLock / hold = Ctrl
-(docs/13).
+shortcut keeps working. A stray `CapsLock` tap does nothing. Want tap = 한/영
+back? Set `tap_action = "Hangul"` on the nav layer. Prefer the HHKB-style Ctrl
+mod-tap instead? Set the trigger back to `LAlt` and (on Windows) CapsLock
+becomes tap = CapsLock / hold = Ctrl (docs/13).
 
 **Self-check:** ever grazed CapsLock reaching for Shift and typed a LINE OF
-CAPS? That key is now a harmless input toggle.
+CAPS? That key is now hold-only, so a graze does nothing.
 
 ### Mission 4 — Click without the mouse
 
@@ -130,26 +143,28 @@ your whole arm.*
 
 | Do | Keys |
 |----|------|
-| Move the pointer | hold `RAlt` (right thumb) + `W A S D` (left hand) |
-| Precision mode | + hold `LShift` |
+| Move the pointer | hold `RAlt` (right thumb) + `E S D F` (left hand, stays on home row) |
+| Left / right click | `W` / `R` — left and right of the movement cluster |
+| Wheel up / down | `T` / `G` |
 | Click / drag | `Space` (hold to drag) |
-| Right / middle click | `J` / `K` |
+| Precision mode | + hold `LShift` |
+| Left / right / middle click (right-hand aliases) | `J` / `K` / `L` |
 
 **Why this layout:** most real mouse use is *move-then-click* — travel to a
 target and activate it. So movement accelerates (slow start for aiming, fast
 ramp for distance), the click sits on your strongest key (Space), and the
-holding thumb (right) never operates the movement keys (left). On Korean
-Windows keyboards, a short `RAlt` tap still toggles 한/영 — only the hold
-opens the layer.
+holding thumb (right) never operates the movement keys (left). A short
+`RAlt` tap toggles 한/영 (Mission 3) — only the hold opens the layer.
 
 **Self-check:** dialog dismissed, hands never left the board.
 
 ### Mission 5 — Same hands, different machine
 
-*Situation: you switch from your Mac to a Windows laptop, or SSH day on Linux.*
+*Situation: you switch from your Mac to a Windows laptop, or a Linux desktop.*
 
 Repeat missions 1–4 on your other OS. Same keys, same layers, same muscle
-memory. This mission is the whole point of keymander.
+memory (on Linux through the kanata profile). This mission is the whole point
+of keymander.
 
 **Graduation rule (vimtutor style):** run missions 1–4 as your actual workflow
 for three consecutive days with zero mouse pickups for launching/navigation.
@@ -204,15 +219,34 @@ history with auto-pruning; inline calculator; single-instance hotkey toggle.
 `@m` multi-engine web search; `@sp` Korean spelling check; `@tr` translation;
 prompt templates; Quick Transform from clipboard.
 
-**Keymap** — vim-nav & minimal presets over two backends (kanata / native
-daemon); CapsLock-triggered Vim navigation layer (tap = input-source toggle);
-accelerated mouse layer; `:km` control from the launcher; per-key
-customization in TOML (HHKB-style CapsLock mod-tap available with an
-`LAlt` trigger).
+**Keymap** — vim-nav & minimal presets over two backends (native daemon on
+Windows/macOS, kanata anywhere); CapsLock-held Vim navigation layer; RAlt tap
+= 한/영, RAlt hold = accelerated mouse layer; `:km` kanata control from the
+launcher; per-key customization in TOML (HHKB-style CapsLock mod-tap available
+with an `LAlt` trigger).
+
+**Notes & time** — `:m` notes (one Markdown file each), `:td` to-dos with due
+alerts, `:timer` / `:pomo`; content search inside documents (`?query`,
+`kmd grep`); clipboard history (`;`, opt-in, desktop + daemon).
 
 **Everything else** — emoji search (`:e fire` / `:e 하트`), shell commands
-(`!ip`), plugin system (JSON over stdio), 5 desktop themes, built-in 2-벌식
-Hangul composer (TUI), portable mode, search priority weights.
+(`!ip`), 5 desktop themes, built-in 2-벌식 Hangul composer (TUI), portable
+mode, search priority weights. (`kmd plugin list` finds plugin manifests, but
+external plugins are not run yet — see [docs/03](docs/03_plugin_spec.md).)
+
+## Platform support
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| Launcher (`kmd-desktop`), TUI, CLI | ✅ | ✅ | ✅ |
+| Native keymap daemon (layers, mouse layer, 한/영 tap) | ✅ | ✅ (Accessibility) | ❌ — use kanata |
+| `Alt+Space` hotkey via the daemon | ✅ | ✅ | ❌ — bind it in your desktop environment |
+| Clipboard history: collect / paste back | ✅ / ✅ | ✅ / ✅ | ✅ / ❌ (paste is not implemented) |
+| Timers, to-do alerts, index refresh (daemon) | ✅ | ✅ | ✅ |
+| `:map` current location | ✅ | ✅ | ❌ (set `origin` or name a place) |
+| LLM autopilot | ✅ | ❌ (opens with the prompt prefilled) | ❌ |
+| `reset_ime_on_launch` | ✅ | ✅ | no effect |
+| `kmd daemon e2e` key-injection self-test | — | ✅ | — |
 
 ## Installation
 
@@ -226,7 +260,25 @@ brew install bullpae/tap/keymander
 > if the install is refused, run `brew trust bullpae/tap` and retry.
 
 Installs `kmd` (TUI/CLI), `kmd-desktop`, and `kmd-daemon`. A starter config is
-available at `$(brew --prefix)/share/keymander/config.example.toml`.
+available at `$(brew --prefix)/share/keymander/config.example.toml`. brew and
+the Linux packages do **not** create a config for you; without one the daemon
+uses the built-in vim-nav layers but registers no `Alt+Space` hotkey
+(`global_hotkey` is empty by default). Copy the example to get it:
+
+```bash
+# macOS (Homebrew)
+mkdir -p ~/Library/Application\ Support/kmd
+cp "$(brew --prefix)/share/keymander/config.example.toml" \
+   ~/Library/Application\ Support/kmd/config.toml
+
+# Linux (deb/rpm — with Homebrew on Linux, copy from $(brew --prefix)/share/keymander/)
+mkdir -p ~/.config/kmd
+cp /usr/share/keymander/config.example.toml ~/.config/kmd/config.toml
+```
+
+(`kmd config set keybindings.global_hotkey alt+space` does the same for that
+one key.) The winget and portable builds ship a first-run config that already
+has it.
 
 Upgrade with `brew upgrade keymander`.
 
@@ -395,8 +447,12 @@ alt + space
     alacritty --class kmd-float -e kmd
 ```
 
-**Or let the keymap do it:** the `vim-nav` preset binds `Alt+Space` →
-kmd-desktop out of the box (missions above).
+**Or let the daemon do it (Windows/macOS):** with
+`[keybindings] global_hotkey = "alt+space"` (already set in the winget /
+portable config and in `config.example.toml`) the daemon opens kmd-desktop on
+`Alt+Space`. The vim-nav layer also maps `CapsLock+Space` → kmd-desktop. On
+Linux the daemon registers no hotkeys, so use your desktop environment's
+shortcut settings (or sxhkd above) to run `kmd-desktop`.
 
 ### TUI Mode (default CLI)
 
@@ -414,10 +470,16 @@ instance.
 
 ### Keymap (vim-nav preset)
 
+On Windows/macOS the daemon applies the vim-nav preset by default
+(`active_profile = "vim-nav"`), so `kmd daemon start` is all you need. The
+`kmd keymap …` commands manage the **kanata** backend (Linux, or if you prefer
+kanata on Windows/macOS — then stop the daemon with `kmd daemon stop`, or
+`kmd daemon uninstall` so it doesn't come back at login):
+
 ```bash
-kmd keymap init vim-nav    # install preset and set active
+kmd keymap init vim-nav    # write the kanata profile and set it active
 kmd keymap start           # start kanata with the active profile
-kmd keymap status          # show keymap process status
+kmd keymap status          # show kanata process status
 kmd keymap list-presets    # all built-in presets
 ```
 
@@ -432,8 +494,10 @@ The `vim-nav` preset provides:
   `Alt+Space` global hotkey also opens the launcher
 - Input-source toggle (한/영) = short `RAlt` tap — the physical 한/영 position
   on Korean keyboards, unified across Windows and macOS
+- `CapsLock` + `;` = open kmd-desktop straight into a new note (`:m`)
+- `Shift+Space` also toggles 한/영 (added to every profile)
 - Prefer HHKB-style CapsLock mod-tap (tap = CapsLock, hold = Ctrl)? Set the nav
-  trigger back to `LAlt` in config (docs/13)
+  trigger back to `LAlt` in config (docs/13; the mod-tap itself is Windows-only)
 - `RAlt` hold = mouse layer: ESDF pointer move (accelerated, keeps the typing
   home position), W/R left/right click (spatially left/right of the movement
   cluster), T/G wheel up/down, Space left-click/drag, J/K/L click aliases,
@@ -441,8 +505,9 @@ The `vim-nav` preset provides:
 - Every key is customizable in `config.toml`
   ([config reference](docs/06_config_reference.md))
 
-Register kanata (or `kmd daemon`) as an OS startup program for a persistent
-keymap.
+For a persistent keymap, let the daemon start at login (`kmd daemon
+install`; automatic on Windows) or register kanata as a startup program on
+Linux. Pick one backend per machine.
 
 ### CLI Commands
 
@@ -460,13 +525,24 @@ kmd launch https://github.com
 # Index management
 kmd index --stats
 kmd index --rebuild
+kmd index --suggest           # active folders outside the search scope
+kmd index --golden            # compare old vs new file-search ranking on your history
+
+# Search scope (same as :scope)
+kmd scope list
+kmd scope add ~/projects      # add a folder and re-index now
+kmd scope rm ~/projects
+
+# Search inside documents (same as ?query in the launcher)
+kmd grep 보험료 ext:md path:docs
+kmd grep -- '"exact phrase" -draft'   # -exclude needs `--` so it is not read as an option
 
 # Portable mode
 kmd portable enable   # use kmd-data/ next to exe
 kmd portable disable  # use standard config/data dirs
 
 # Configuration
-kmd config                    # show config path
+kmd config path               # show config path
 kmd config get general.theme
 kmd config set general.theme "nord"
 kmd config edit               # open in $EDITOR
@@ -481,7 +557,16 @@ kmd emoji heart --list  # list all matches
 kmd emoji 하트 --json   # JSON output
 kmd emoji star -c 3     # copy 3rd result
 
-# Plugins
+# Notes, to-dos, timers (same as :m / :td / :timer / :pomo)
+kmd memo add 떠오른 생각        # also: list, show, edit, rm, dir <folder|off>
+kmd todo add 보고서 @내일 9시    # also: list, done
+kmd timer start 10분 라면       # also: pomo, list, stop (the daemon rings it)
+
+# Prompt templates for @ll, English habit card
+kmd prompt list               # also: add, remove
+kmd say list                  # also: add, import, export, stats, rm, on, off
+
+# Plugins (lists discovered manifests; external plugins are not run yet)
 kmd plugin list
 
 # Keymap management (Kanata)
@@ -492,15 +577,22 @@ kmd keymap list-presets    # show available built-in presets
 kmd keymap use vim-nav     # switch active profile
 kmd keymap start           # start kanata with active profile
 kmd keymap stop            # stop kanata process
+kmd keymap stats           # key-habit stats (on | off | clear | sync | export | compare)
+
+# Keymap dojo (terminal trainer)
+kmd dojo
 
 # Daemon (native keymap backend + LLM autopilot)
 kmd daemon start           # start (routed via launchd when registered at login)
 kmd daemon stop
 kmd daemon restart         # stop + start — e.g. after re-granting Accessibility
 kmd daemon status
-kmd daemon install         # register to start at login (launchd / systemd / Startup)
+kmd daemon e2e             # macOS: key-injection self-test through the live hook (don't type while it runs)
+kmd daemon clip-clear      # forget the clipboard history kept in memory
+kmd daemon install         # register to start at login (Windows: HKCU Run, macOS: LaunchAgent, Linux: systemd user unit)
 kmd daemon uninstall       # turn it off (stays off — not re-registered automatically)
 kmd upgrade                # Windows/winget: stop → upgrade → restart the daemon
+kmd version                # app/core/target/OS versions
 ```
 
 Windows and Linux register login autostart automatically on the daemon's first
@@ -514,6 +606,27 @@ revokes the grant when the binary changes (e.g. after an upgrade) — if
 `kmd daemon restart`. When registered at login, start/restart go through
 launchd automatically; a daemon spawned directly from a terminal cannot pass
 the permission check even when granted.
+
+**Every remap dead on macOS but `kmd daemon status` looks fine?** Some process
+is probably holding **Secure Input** (a focused password field, Terminal's
+"Secure Keyboard Entry", a password manager, or `loginwindow` after unlocking).
+While it is on, macOS delivers no keys to any event tap, so keymander (like
+Karabiner) sees nothing. keymander does not detect this yet, so check by hand:
+
+```bash
+ioreg -l -w 0 | grep -o '"kCGSSessionSecureInputPID"=[0-9]*' | sort -u
+ps -p <PID>        # who holds it
+```
+
+Turn it off in that app; if it is `loginwindow`, log out and back in (or
+reboot). `kmd daemon e2e` fails with "출력 0회" in this state.
+
+**CapsLock stuck as F19 on macOS?** The daemon remaps CapsLock with `hidutil`
+and undoes it on `kmd daemon stop`. If the daemon was killed (crash,
+`kill -9`, or a launchd stop), the remap stays until reboot or until you run
+`hidutil property --set '{"UserKeyMapping":[]}'`. Note that this also clears
+any `hidutil` mappings you set yourself — the daemon's remap replaces them
+while it runs.
 
 ## Search Modes
 
@@ -530,7 +643,8 @@ the permission check even when granted.
 ## Special Command Prefixes
 
 Type `:help` (or `:h`) in the search bar to see all available commands — works
-in both the TUI and the desktop app. In `:help`, selecting an entry and
+in both the TUI and the desktop app (except `;` clipboard history, which is
+desktop-only). In `:help`, selecting an entry and
 pressing Enter fills a starter query (quick template).
 
 Command aliases match on a token boundary: `:e fire` is the emoji search, but
@@ -551,10 +665,13 @@ leading `/` (e.g. `/help`, `/calc 2+3`). Unknown `:command` input shows an
 | `:t` / `:transform` | Quick Transform | `:t spell`, `:t trko text` | Clipboard text → spell check / translate |
 | `:prompt` / `:pt` | Prompt templates | `:prompt add review ...` | Manage reusable prompt templates for `@ll` |
 | `:f` | Folder search | `:f ~/docs report` | Search inside a specific folder |
-| `:scope` | Search scope | `:scope D:\Util` | Add/remove folders to index (Ctrl+Del remove, Ctrl+Z undo) — indexed right away |
+| `?` / `:grep` | Content search | `?고용보험`, `:grep "exact phrase" ext:md` | Search inside documents (FTS5 index kept by the daemon). `?` alone suggests busy folders outside your scope |
+| `;` / `:clip` | Clipboard history | `;회의록` | **Desktop only**, needs the daemon and `[clipboard] history_enabled = true`. Enter pastes into the previous app (Windows/macOS) |
+| `:dojo` | Keymap dojo | `:dojo` | Opens `kmd dojo` (the terminal trainer) in a new terminal |
+| `:scope` / `:dirs` | Search scope | `:scope D:\Util` | Add/remove folders to index (Ctrl+Del remove, Ctrl+Z undo) — indexed right away |
 | `:map` / `:길` / `:route` | Route (Kakao Map) | `:map 판교역`, `:map 차 회사 → 강남역` | Open Kakao Map directions (transit/car/walk/bike); saved places + place search |
 | `:keys` / `:k` | Keybinding sheet | `:keys` | Show keybinding cheatsheet |
-| `:keymap` / `:km` | Keymap control | `:km on`, `:km off` | Keymap status, on/off, profile switch |
+| `:keymap` / `:km` | Keymap control | `:km on`, `:km off` | **kanata** status, start/stop, profile switch (the daemon's keymap is toggled with `Ctrl+Alt+K`) |
 | `:set` / `:settings` | Settings | `:set`, `:settings theme` | Manage config, themes, index |
 | `:version` / `:ver` / `:v` | Version info | `:version` | Show app/core/target/os versions |
 | `:m` / `:memo` / `:메모` | Notes | `:m 떠오른 생각 #아이디어`, `:m 회의` | Enter saves and closes; `:m` lists, `:m word` finds. Enter on a note copies, Ctrl+E edits, Ctrl+Del deletes, Ctrl+Z undoes. One Markdown file per note; `kmd memo dir <folder>` shares them between devices. CapsLock+`;` opens it directly; Ctrl+S in `;` saves a clipboard item as a note |
@@ -630,7 +747,8 @@ required.
   session.
 
 Autopilot is off by default (auto key injection is opt-in) and currently
-Windows-only.
+Windows-only. On macOS/Linux the setting is ignored and the LLM opens with the
+prompt prefilled (or on the clipboard) as usual.
 
 ### Multi Web Search / Spelling / Translate
 
@@ -667,6 +785,10 @@ Windows-only.
 | `Ctrl+Space` | Toggle Korean/English input |
 | `F2` | Open settings modal |
 
+These TUI keys are fixed. The `[keybindings]` entries `quit`, `next`, `prev`,
+`select` and `toggle_preview` exist in the config (and the F2 modal) but are
+**not read** — changing them has no effect.
+
 ## Architecture
 
 ```mermaid
@@ -691,16 +813,18 @@ graph TB
 ```
 
 - **kmd-core**: Pure library — indexing, search (Nucleo), SQLite, config,
-  plugin system, Hangul composer
+  built-in extensions, Hangul composer
 - **CLI**: Subcommands that use kmd-core — scriptable, JSON output
 - **TUI**: Interactive frontend built on kmd-core — what you see when you run `kmd`
 - **Desktop**: GPU-accelerated overlay launcher — what you see when you run `kmd-desktop`
 - **Daemon (kmd-daemon)**: Native keymap engine (Windows/macOS key hooks,
-  tap-hold, mouse layer) + LLM autopilot
+  tap-hold, mouse layer), clipboard history, timers/alerts, index and content
+  refresh with file watching, LLM autopilot (Windows)
 
 ## Desktop Themes
 
-kmd-desktop includes 5 built-in themes. Change via `:set` command or `config.toml`:
+kmd-desktop includes 5 built-in themes. Change via `:set` command or
+`config.toml` (the TUI has one fixed palette and ignores `theme`):
 
 | Theme | Description |
 |-------|-------------|
@@ -718,8 +842,10 @@ theme = "midnight"   # midnight | obsidian | snow | rose_pine | nord
 
 ## Configuration
 
-Config file location: `~/.config/kmd/config.toml` (Linux/macOS) or
-`%APPDATA%/kmd/config.toml` (Windows)
+Config file location: `~/Library/Application Support/kmd/config.toml` (macOS),
+`~/.config/kmd/config.toml` (Linux), `%APPDATA%\kmd\config.toml` (Windows), or
+`kmd-data/config.toml` in portable mode. `kmd config path` prints the one in
+use.
 
 - **TUI**: Press **F2** to open the settings modal
 - **Desktop**: Type `:set` or `:settings` in the search bar
@@ -730,7 +856,7 @@ Config file location: `~/.config/kmd/config.toml` (Linux/macOS) or
 render_fps = 30
 show_preview = true
 preview_width_percent = 40
-theme = "default"        # TUI theme | Desktop theme (midnight/obsidian/snow/rose_pine/nord)
+theme = "default"        # Desktop theme (default = midnight | obsidian | snow | rose_pine | nord); TUI ignores it
 emoji_icons = true       # emoji icons (false = ASCII fallback)
 reset_ime_on_launch = true  # Desktop: reset IME to English mode on open
 
@@ -739,7 +865,7 @@ file_search_provider = "auto"  # auto | builtin | fd | everything | mdfind | loc
 max_results = 5000
 search_depth = 4
 quit_on_launch = true
-index_directories = true       # include folders in search index
+index_directories = true       # currently not read — folders are always indexed
 scan_drives = false            # auto-discover drive roots (C:\, D:\, etc.)
 drive_scan_depth = 2           # shallow depth for drive root scanning
 multi_llm_providers = ["chatgpt", "gemini", "claude", "grok", "perplexity"]  # providers used by @llm
@@ -752,15 +878,16 @@ translate_providers = ["google_translate", "papago", "deepl"]
 translate_prefixes = ["@tr", "@trko", "@tren"]
 
 [launcher.keymap]
-backend = "kanata"
+backend = "kanata"            # used by `kmd keymap start`; the daemon ignores it
 kanata_path = ""              # optional absolute path
 profile_dir = ""              # optional profile dir (default: config_dir/keymap)
-active_profile = "vim-nav"
+active_profile = "vim-nav"    # vim-nav | minimal | none (used by the daemon too)
 
-# HHKB-style mod-tap customization
-[launcher.keymap.tap_holds.CapsLock]
-tap = "CapsLock"
-hold = "LCtrl"
+# HHKB-style mod-tap customization — only if the nav layer trigger is not
+# CapsLock (e.g. trigger = "LAlt"), otherwise the two fight over the key
+# [launcher.keymap.tap_holds.CapsLock]
+# tap = "CapsLock"
+# hold = "LCtrl"
 
 # Search priority weights (0-100, higher = ranked higher)
 [launcher.kind_weights]
@@ -779,13 +906,9 @@ web_search = 20
 # ignore_extensions = ["cat", "inf"]   # 확장자로 제외 (파일만, 대소문자 무시)
 
 [keybindings]
-global_hotkey = "alt+space"
+global_hotkey = "alt+space"    # daemon opens kmd-desktop (Windows/macOS). Empty by default
 toggle_keymap = "ctrl+alt+k"   # temporarily disable/enable daemon key mappings
-quit = "ctrl+c"
-next = "down"
-prev = "up"
-select = "enter"
-toggle_preview = "ctrl+p"
+# quit / next / prev / select / toggle_preview are accepted but not read (TUI keys are fixed)
 ```
 
 ## Tech Stack
@@ -807,11 +930,13 @@ toggle_preview = "ctrl+p"
 **Toward v1.0.0**
 - **`kmd dojo`** — keymap trainer: all belts through dan shipped; strict physical-key
   judging ("hard mode") next ([plan](docs/10_dojo_plan.md))
-- Cloud-synced todo / memo (remote storage integration)
-- Clipboard history manager
-- Plugin marketplace & script-based plugins
-- Global hotkey daemon (cross-platform)
-- Custom theming engine (user-defined color schemes)
+- Native keymap and global hotkey on Linux (today: kanata only)
+- Running external plugins (today `kmd plugin list` only discovers them) &
+  plugin marketplace
+- Custom web services from `[[launcher.web_services]]` (the config key exists
+  but is not read yet)
+- Custom theming engine (user-defined color schemes), TUI themes
+- macOS Secure Input detection in `kmd daemon status`
 - Multi-monitor awareness
 - Glassmorphism effects (Desktop)
 - Auto-growing search input for AI prompts (Desktop)

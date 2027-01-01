@@ -37,17 +37,17 @@
 | [20_route_kakao_map.md](20_route_kakao_map.md) | ✅ `:길` 카카오맵 길찾기 (2026-10-24) | `crates/kmd-core/src/route.rs` |
 | [23_notes.md](23_notes.md) | ✅ `:m` 메모 · `:td` 할 일 · `:timer` 타이머·리마인더 · `:pomo` 뽀모도로 (2026-11-06, 실기기 확인 대기) | `crates/kmd-core/src/notes.rs` |
 | [21_say_english_exposure.md](21_say_english_exposure.md) | ✅ S1 `:say` 입버릇 데스크톱 (2026-10-25) · S2~S4 남음 | `crates/kmd-core/src/say/`, `crates/kmd-desktop/src/app/say.rs` |
+| [18_search_scope_ux.md](18_search_scope_ux.md) | ✅ v0.17.0 `:scope`·`kmd scope` 검색 범위 관리 | `crates/kmd-core/src/scope.rs` |
+| [22_file_search_engine.md](22_file_search_engine.md) | ✅ v0.19.0 시험 도입 · v0.19.1부터 기본 켜짐 | `crates/kmd-core/src/filesearch/` |
+| [10_dojo_plan.md](10_dojo_plan.md) | ✅ v0.18.0 M1~M5 (흰띠~단, 오늘의 수련, 결과 카드, 인장) · 남은 것: v2 hard mode | `src/tui/dojo/` |
+| [19_key_stats.md](19_key_stats.md) | ✅ v0.18.0 손버릇 통계 (기본 꺼짐, macOS·Windows) | `crates/kmd-core/src/keystats.rs` |
 
 ## 계획 — 아직 구현되지 않음
 
 | 문서 | 상태 |
 |---|---|
-| [18_search_scope_ux.md](18_search_scope_ux.md) | **설계안** (2026-10-19) — `:scope` 검색 범위 관리(추가·삭제·즉시 인덱싱) + 포터블 프로그램 폴더 모드 |
-| [22_file_search_engine.md](22_file_search_engine.md) | **설계 v4** (2026-10-26) — 파일 검색 엔진: IPC 없는 내장 검색 + 불변 스냅숏(mmap) + 변경분 세그먼트, 할당량 제거 (Fable·Opus·GPT Astra 검토 반영) |
-| [17_feature_backlog.md](17_feature_backlog.md) | **기능 백로그** — 계획·누락 기능 전수 조사(2026-10-05, v0.16.8). 어떤 "향후"가 진짜 미구현이고 어떤 게 이미 됐는지, 무엇을 영구 보류할지 |
+| [17_feature_backlog.md](17_feature_backlog.md) | **기능 백로그** — 계획·누락 기능 전수 조사(2026-10-05, v0.16.8 기준 — 이후 릴리스분은 CHANGELOG로 대조). 어떤 "향후"가 진짜 미구현이고 어떤 게 이미 됐는지, 무엇을 영구 보류할지 |
 | [11_refactor_backlog.md](11_refactor_backlog.md) | **리팩토링·코드건강 백로그** — 코드 모양·블로킹 지점 (2026-10-18 전수 리뷰 반영, 진행 중) |
-| [10_dojo_plan.md](10_dojo_plan.md) | **구현 (M1~M5, 브랜치 `bullpae/dojo`)** — 흰띠~단, 오늘의 수련, 결과 카드, 인장. 남은 것: v2 hard mode |
-| [19_key_stats.md](19_key_stats.md) | **구현 (기본 꺼짐)** — 손버릇 통계: 레이어 수·맨 화살표·트리거 홀드 횟수만 모아 분석 |
 | [deferred-ideas.md](deferred-ideas.md) | v0.3 로드맵에서 보류한 아이디어 모음 — 재검토용 |
 
 ## 변경 이력

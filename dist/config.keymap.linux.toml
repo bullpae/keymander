@@ -1,9 +1,13 @@
 # ── 키맵 설정 (Linux + 데몬) ─────────────────────────────────
 #
-# Linux에서는 내장 키 바인딩 엔진이 아직 스텁입니다.
-# active_profile 만 두면 코드 내장 vim-nav 프리셋이 적용됩니다:
-#   단어 이동 = Ctrl+Left/Right (Windows와 동일), 줄 끝 = Home/End, 붙여넣기 = Ctrl+V.
-# 향후 evdev 지원 시 필요하면 config.keymap.windows.toml 을 참고해 조각을 복제·조정하세요.
+# Linux에서는 데몬의 키 바인딩 엔진이 아직 없습니다 — 데몬은 돌지만 키를
+# 바꾸지 않고, [keybindings] global_hotkey(Alt+Space)도 등록하지 못합니다.
+# 키맵은 kanata 로 씁니다:  kmd keymap init vim-nav && kmd keymap start
+#   (kanata vim-nav: CapsLock 홀드 nav · RAlt 홀드 마우스 · CapsLock+Space 런처,
+#    단어 이동 = Ctrl+Left/Right, 2탭 = Home/End)
+# 런처 단축키는 데스크톱 환경의 단축키 설정에서 kmd-desktop 을 연결하세요.
+# 아래 active_profile 은 kanata 프로필 이름이자, 나중에 Linux 엔진이 생기면
+# 쓰일 데몬 프리셋 이름입니다.
 
 [launcher.keymap]
 active_profile = "vim-nav"

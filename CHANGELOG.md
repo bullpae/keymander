@@ -4,6 +4,20 @@ All notable changes to keymander are documented here.
 
 ## [Unreleased]
 
+### Documentation
+- **문서를 v0.22.2 실제 동작에 맞췄다** (코드 변경 없음).
+  - README: 미션의 한/영 전환을 `RAlt` 탭으로(CapsLock 탭은 무동작), 마우스 레이어를 ESDF·W/R 클릭·T/G 휠로,
+    키맵 시작을 "Windows·macOS는 데몬, Linux는 kanata — 한 기기에 하나만"으로 고쳤다. 플랫폼별 지원 표를 새로 넣었다
+    (Linux는 데몬 키맵·`Alt+Space`·클립보드 붙여넣기·현재 위치 없음). macOS 설정 경로, Windows 자동 시작(HKCU Run),
+    빠져 있던 명령(`grep`·`scope`·`memo`·`todo`·`timer`·`prompt`·`say`·`daemon e2e`·`clip-clear`)과 접두어(`?`·`;`·`:dojo`)를 보탰다.
+  - brew·apt·dnf 설치는 설정 파일을 만들지 않아 `global_hotkey`가 비어 있다(Alt+Space 미등록)는 점과 예시 설정 복사 방법을 적었다.
+  - 읽히지 않는 설정을 그렇다고 적었다: `[keybindings]` `quit`·`next`·`prev`·`select`·`toggle_preview`,
+    `launcher.index_directories`, `[[launcher.web_services]]`, TUI의 `general.theme`. 없는 `KMD_CONFIG_DIR`·`KMD_DATA_DIR`를 목록에서 뺐다.
+  - macOS 보안 입력(Secure Input) 때문에 리맵이 전부 죽는 경우의 확인법과, 데몬이 비정상 종료된 뒤 CapsLock이 F19로 남는 경우의 원복법을 적었다.
+  - `dist/README.txt`: 없는 `kmd-daemon restart`를 `kmd daemon restart`로, 프리셋이 섞이는 `active_profile = "custom"` 예시를 `minimal`로 고쳤다.
+  - 파일 검색 프로바이더 자동 감지 순서(docs/06), 셀프테스트 시나리오 B가 기본 설정에선 건너뛰어진다는 점(docs/14),
+    구현된 18·19·22·10 문서 분류(docs/README), 릴리스 절차·로컬 빌드(versioning-and-release), winget 토큰 만료·갱신 절차(docs/07 §2.2)를 고쳤다.
+
 ## [0.22.2] — 2026-11-30
 
 ### Fixed

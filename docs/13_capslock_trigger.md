@@ -43,11 +43,17 @@ down/up이 정확히 오고 토글·지연이 없다. 그다음 엔진의 트리
 - 구현: `macos.rs`의 `remap_capslock_trigger_to_f19()` — config 레이어 트리거에
   CapsLock이 있으면 hidutil 적용 + 트리거를 `VKey::F19`로 재작성.
 - 원복: `stop()`에서 `clear_hidutil_remap()` (UserKeyMapping 비움). 재부팅도 초기화.
-- **주의**: 데몬을 SIGKILL 등으로 급하게 죽이면 stop()이 안 돌아 재맵이 남는다.
-  재부팅하거나 `hidutil property --set '{"UserKeyMapping":[]}'`로 수동 원복.
-  `kmd daemon stop`(정상 종료)은 자동 원복한다.
+- **주의**: 데몬에는 SIGTERM/SIGINT 처리기가 없다(`crates/kmd-daemon/src/main.rs`).
+  그래서 SIGKILL뿐 아니라 `launchctl bootout`(SIGTERM)이나 크래시로 끝나도 stop()이
+  안 돌아 재맵이 남는다. 재부팅하거나 `hidutil property --set '{"UserKeyMapping":[]}'`로
+  수동 원복. `kmd daemon stop`(IPC 정상 종료)은 자동 원복한다.
+- 적용은 `UserKeyMapping`을 CapsLock→F19 한 줄로 **덮어쓰고**, 원복은 빈 목록으로
+  지운다 — 사용자가 따로 건 hidutil 매핑은 데몬이 도는 동안 사라지고 원복 뒤에도
+  돌아오지 않는다.
 
-Windows/Linux는 CapsLock이 평범한 키라 재맵 불필요 — trigger="CapsLock"만으로 동작.
+Windows는 CapsLock이 평범한 키라 재맵 불필요 — trigger="CapsLock"만으로 동작.
+Linux는 데몬 키 엔진이 없어(`keybind/mod.rs` `StubBackend`) 이 설정이 쓰이지 않는다 —
+kanata vim-nav 프로필(`caps` 홀드 = nav)을 쓴다.
 
 ## 기본값 (0.13.0~)
 
