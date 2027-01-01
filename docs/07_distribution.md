@@ -15,7 +15,7 @@ keymander를 winget / Homebrew / apt / yum으로 배포하기 위해 구축한 �
 | Homebrew | `brew install bullpae/tap/keymander` | ✅ 설치·갱신 자동 | 없음 |
 | apt (Debian/Ubuntu) | `apt install keymander` | ✅ 설치·갱신 자동 | 없음 |
 | yum/dnf (Fedora/RHEL) | `dnf install keymander` | ✅ 설치·갱신 자동 | 없음 |
-| winget (Windows) | `winget install keymander` | ✅ 등록 완료 (v0.16.2, 2026-09-10) | ✅ 갱신 자동 — 토큰에 `workflow` 스코프 추가(2026-10-05), 다음 릴리스에서 검증 · 토큰 만료 2026-12-09 — §2.2 |
+| winget (Windows) | `winget install keymander` | ✅ 등록 완료 (v0.16.2, 2026-09-10) | ✅ 갱신 자동 (v0.16.12~v0.22.2 `Update winget package` 잡 성공) · 토큰 **2027-01-01 재발급** — 만료 전 갱신 절차 §2.2 |
 
 사용자 관점의 채널별 설치 배치(바이너리·예시 config 경로, 포터블/표준 모드,
 런타임 파일 위치)는 README의 **"Install layout by channel"** 절이 정본이다.
@@ -108,7 +108,44 @@ scripts/gen-winget-manifests.sh <버전> /tmp/winget
 저장소가 거대해서 clone보다 GitHub contents API로 올리는 게 훨씬 빠르다.
 PR 제목 관례: `New package: bullpae.keymander version X.Y.Z`
 
-### 2.2 winget 자동 갱신용 PAT — ✅ `workflow` 스코프 추가됨 (다음 릴리스에서 검증)
+### 2.2 winget 자동 갱신용 PAT — 만료·갱신 절차
+
+**현재 상태 (2027-01-01)**: `WINGET_GITHUB_TOKEN`은 주인이 2027-01-01에 재발급해
+등록했다(`gh secret list`의 갱신 시각 `2027-01-01T03:04Z`). 이전 토큰은 2026-12-09
+만료였다. `workflow` 스코프의 효과는 v0.16.12부터 v0.22.2까지 `Update winget package`
+잡이 모두 성공한 것으로 확인됐다. **새 토큰의 만료일은 발급할 때 정한 날이다** —
+<https://github.com/settings/tokens>의 `keymander-winget` 항목에서 확인해 아래
+표에 적어 둔다.
+
+| 항목 | 값 |
+|---|---|
+| 시크릿 | `WINGET_GITHUB_TOKEN` (저장소 `bullpae/keymander`) |
+| 종류 | classic PAT (fine-grained 아님) |
+| 스코프 | `public_repo` + `workflow` (둘 다 필요 — 이유는 아래) |
+| 마지막 발급 | 2027-01-01 |
+| 만료 | 토큰 설정 페이지에서 확인해 적는다 (1년으로 발급했다면 2027-12-31 무렵) |
+
+**만료 확인** — 시크릿 값은 GitHub에서 다시 읽을 수 없다. 만료일은 토큰 설정
+페이지에서 보고, 만료가 가까워지면 GitHub가 메일로도 알려 준다. 마지막 등록 시각은
+`gh secret list --repo bullpae/keymander`로 본다. 만료된 토큰이 남아 있으면 태그
+릴리스의 `Update winget package` 잡만 인증 오류로 실패한다(다른 채널은 정상
+발행). **릴리스 전 점검 목록에 만료일 확인을 넣는다**([versioning-and-release.md](versioning-and-release.md)).
+
+**갱신 절차** (만료 2주 전쯤):
+
+1. 발급: <https://github.com/settings/tokens/new?scopes=public_repo,workflow&description=keymander-winget>
+   — Expiration은 1년 권장, Scopes는 `public_repo`·`workflow`가 미리 체크돼 있다
+2. 등록: `gh secret set WINGET_GITHUB_TOKEN --repo bullpae/keymander` (프롬프트에 붙여 넣기)
+3. 예전 토큰은 같은 페이지에서 지운다(Delete)
+4. 위 표의 "마지막 발급"·"만료"를 고친다
+5. 확인은 다음 태그 릴리스의 `Update winget package` 잡. 이미 실패한 릴리스라면
+   winget-pkgs에 그 버전 PR이 없을 때만 `gh run rerun <run-id> --failed`로 다시
+   돌리고, 아니면 아래 komac 수동 제출로 올린다
+
+classic PAT은 스코프만 바꾸면 토큰 값이 그대로라 시크릿을 다시 넣을 필요가 없다.
+**재발급(Regenerate)하면 값이 바뀌므로 2단계가 필요하다.**
+
+#### 왜 `workflow` 스코프가 필요한가 (2026-10-05 규명)
 
 `update-winget` 잡의 komac(v0.21.0 까지는 winget-releaser 액션이 내부에서 부름, 이후 버전·SHA256 고정해 직접 실행)은 winget-pkgs 포크에 브랜치를 만들고 PR을 내야
 하므로 deploy key로는 안 되고 사용자 PAT가 필요하다.
@@ -141,35 +178,20 @@ gh api -X POST repos/bullpae/winget-pkgs/merge-upstream -f branch=master
 단 upstream이 워크플로를 또 고치면 재발한다. CI에 이 동기화 단계를 넣어도
 **동기화 자체가 워크플로 파일을 갱신하므로 같은 스코프가 필요**해 해결이 안 된다.
 
-**근본 해결 — `workflow` 스코프를 포함한 classic PAT**:
-
-> ✅ **2026-10-05 적용** — 기존 토큰(만료 2026-12-09)에 `workflow` 스코프를
-> 추가했다. classic PAT은 스코프를 바꿔도 **토큰 값이 그대로**라 시크릿 재등록이
-> 필요 없다. 검증은 다음 릴리스의 `Update winget package` 잡 통과로 한다(실패한
-> 0.16.9 잡을 재실행하면 수동 제출한 PR #446932와 중복 PR이 생기므로 하지 않음).
-> **2026-12-09 만료 전에** 같은 스코프로 재발급 → `gh secret set`.
-
-새로 발급할 때:
-
-1. 발급 링크(스코프 미리 선택됨):
-   <https://github.com/settings/tokens/new?scopes=public_repo,workflow&description=keymander-winget>
-2. Expiration: 1년 권장
-3. Scopes: **`public_repo` + `workflow`** (둘 다 필요)
-4. ```bash
-   gh secret set WINGET_GITHUB_TOKEN --repo bullpae/keymander
-   ```
-
-토큰 만료 시 같은 명령으로 재등록. 만료가 다가오면 GitHub가 메일로 알려준다.
+**근본 해결 — `workflow` 스코프를 포함한 classic PAT** (2026-10-05 적용, v0.16.12부터
+잡 통과로 검증). 발급·등록은 위 갱신 절차와 같다.
 
 **또 다른 실패 원인 (2026-10-07, v0.16.11)** — 토큰과 무관하게 잡 준비 단계에서
 `vedantmgoyal9\winget-releaser\v2\action.yml: Required property is missing: shell`로
 실패했다. 움직이는 태그 `@v2`가 action.yml이 깨진 커밋(`c4f385a`)으로 옮겨졌다.
 v0.16.3에서 성공한 커밋 `4ffc788`로 **SHA 고정**했다. 같은 위험이라
 `softprops/action-gh-release`도 SHA 고정. 그래서 `workflow` 스코프 수정의 효과는
-아직 실제 릴리스로 확인되지 않았다 — **다음 릴리스에서 이 잡이 통과하는지 볼 것.**
+v0.16.12에서 확인됐다. v0.22.0부터는 winget-releaser 액션 대신 버전·SHA256을 고정한
+komac을 직접 부른다(`release.yml` `update-winget`).
 
-**그때까지의 우회** — 릴리스 후 로컬에서 수동 제출(PR #432626·#433987·#437988·
-#446932·#448207을 이렇게 올렸다). zip 이름은 `release.yml`의 `installers-regex`와 같아야 한다:
+**잡이 실패했을 때의 우회** — 릴리스 후 로컬에서 수동 제출(PR #432626·#433987·#437988·
+#446932·#448207을 이렇게 올렸다). 앞 버전 winget PR이 아직 열려 있으면 잡이 실패하므로,
+연속 릴리스 때도 이 방법을 쓴다. zip 이름은 `release.yml` `update-winget` 잡의 `--urls`와 같아야 한다:
 
 ```bash
 GITHUB_TOKEN=$(gh auth token) KOMAC_FORK_OWNER=bullpae \

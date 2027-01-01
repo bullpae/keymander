@@ -1,6 +1,6 @@
 # 기능 백로그 — 계획·누락 전수 조사
 
-> **상태: 작업 목록** — 2026-10-05, v0.16.8 기준으로 (2026-10-18 v0.16.12 재확인 — 아래 항목 상태 그대로, §5 갱신) `docs/*.md`에 적힌 모든
+> **상태: 작업 목록** — 2026-10-05, v0.16.8 기준으로 (2026-10-18 v0.16.12 재확인 — 아래 항목 상태 그대로, §5 갱신. 2027-01-01 v0.22.2 문서 정리에서 찾은 빈 곳은 §6) `docs/*.md`에 적힌 모든
 > "향후·예정·보류·미구현·P2~P4" 항목을 뽑아 **코드와 대조**한 결과다.
 > `docs/11_refactor_backlog.md`가 "코드 모양"을 다루는 문서라면, 이 문서는
 > **"약속했는데 없는 기능"**을 다룬다.
@@ -54,7 +54,7 @@
 | F15 | 테마 — TUI가 `general.theme`를 읽게 하기 | `docs/05` | ⬜ | §4-10 참조. 설정 항목은 있는데 **TUI가 읽지 않는다** — 사용자가 바꿔도 아무 일이 없다. 이건 기능 누락이 아니라 **거짓 설정**이라 F-급으로 올릴 가치가 있다 |
 | F16 | TOML 외부 테마 파일 + 테마 핫 리로드 | `docs/05:87`, `:157`, `docs/01:326` | ⬜ | F15가 선행 |
 | F17 | 터미널 색상 지원 감지 (256/16색 다운그레이드) | `docs/05:140` | ⬜ | 현재 Rgb 직접 사용 — 저색상 터미널에서 깨진다 |
-| F18 | `kmd dojo` 트레이너 (M1~M5) | `docs/10` 전체 | 🟢 M1~M5 (v2 hard mode 남음) | 체감은 크지만 규모가 이 목록에서 가장 크고(M1~M4), 마우스 레이어 실기기 검증이 선행 조건. 한 릴리스를 통째로 써야 한다 |
+| F18 | `kmd dojo` 트레이너 (M1~M5) | `docs/10` 전체 | ✅ M1~M5 v0.18.0 (v2 hard mode 남음) | 체감은 크지만 규모가 이 목록에서 가장 크고(M1~M4), 마우스 레이어 실기기 검증이 선행 조건. 한 릴리스를 통째로 써야 한다 |
 | F19 | bookmarks UI (별표/핀) | `docs/04:84` | ⬜ | `db.rs:210,221`에 API만 있고 **호출처 0건** — 死코드 상태 |
 | F20 | `kmd plugin install/remove/update` | `docs/03:190` | ⬜ | §3의 Script Plugin 배선 결정에 종속 |
 | F21 | nav `V` = `;` 프리필 런처 실행 | `docs/12:114` | ⬜ | "(선택)" 항목. `keymap.rs:1363`은 V 부재를 **검사하는 가드**라 넣으려면 가드부터 고쳐야 한다 |
@@ -92,7 +92,7 @@
 | R4 홈로우 모드 (`docs/08:190`) | 타이밍 판정 튜닝이 본체 — R1~R3 이후 |
 | 코드 첫 키 빠른 릴리스 up 추적 (`docs/08:131`) | 빈도 낮고 자가 회복됨 |
 | macOS/Linux LLM 오토파일럿 (`docs/09:19`) | URL/클립보드 폴백이 동작하고, 플랫폼 창 API 격차가 본질 |
-| dojo v2 hard mode (`docs/10:133`) | v1조차 없다 |
+| dojo v2 hard mode (`docs/10:133`) | (2026-10-05 당시) v1조차 없었다 — v1(M1~M5)은 v0.18.0에 나왔고 hard mode는 F18의 남은 일 |
 | `ipc::Response::status_lines` presenter 분리 | 새 소비자(JSON/영문 출력)가 생길 때 |
 
 ## 4. 문서가 거짓말을 하고 있던 것 — 즉시 수정
@@ -108,7 +108,7 @@
 | D5 | `docs/04_database_schema.md:122,131-133` | "Migration 002: (향후 예정)", 버전 이력 1까지 | `db.rs:313,325,350` — **user_version 3**까지 구현(content_files 등) |
 | D6 | `docs/14_testing_plan.md:15-16` | 현황표의 "키 주입 진짜 E2E = ❌" | **같은 문서 §Tier 2**가 "✅ 구현됨(2026-08-11)" — 문서 내부 모순 |
 | D7 | `docs/README.md:40-44` | `12_clipboard_plan`·`14_testing_plan`을 "계획"으로 분류 | 12는 P1~P3 완료, 14는 Tier 1·2 완료 → **"설계 이력"으로 이동** |
-| D8 | `docs/10_dojo_plan.md:3` | "2026-08-08 확인 — 현재 v0.12.0" | 2026-10-05 / v0.16.8 재확인 (상태는 여전히 미구현) |
+| D8 | `docs/10_dojo_plan.md:3` | "2026-08-08 확인 — 현재 v0.12.0" | 2026-10-05 / v0.16.8 재확인 (당시 미구현) → v0.18.0에서 M1~M5 구현 |
 | D9 | `docs/03_plugin_spec.md:75` | §3 Script Plugin이 **정본 스펙처럼** 기술됨 | `plugin/protocol.rs`에 타입만 정의, **`protocol::` 참조 0건**. `loader.rs`는 `discover_plugins`/`default_plugin_dir` 2개 함수뿐. → "스펙만 존재, 미배선" 배너 필수 |
 | D10 | `docs/05_theming.md:128-138` + §3 전체 | "예정 테마 7종(catppuccin×2/nord/tokyo-night/gruvbox/solarized)" | 실제 내장은 **데스크톱 5종**(`kmd-desktop/src/theme.rs:66-166` midnight/obsidian/snow/rose_pine/nord). 문서 목록과 전혀 다르다. 또한 §3이 "TUI 테마"를 전제하는데 **TUI는 `general.theme`를 읽지 않는다**(F15) |
 | D11 | `docs/01_prd.md:328` | 공식 플러그인 kmd-todo/memo/clipboard | clipboard만 **네이티브로** 구현(`;`/`:clip`), 플러그인 형태 아님. todo/memo는 0건 → 2026-11-06 메모·할 일도 네이티브로 구현(`:m`, `:td`, [23](23_notes.md)) |
@@ -123,3 +123,20 @@
 **F9**(`KMD_CONFIG_DIR`/`KMD_DATA_DIR` — F10·F11을 푸는 선행 작업).
 
 F1·F2·F4는 엔진을 건드리므로 **실기기 검증이 붙는 별도 릴리스**가 맞다.
+
+## 6. 2027-01-01 v0.22.2 문서 정리에서 확인한 빈 곳
+
+문서는 이번에 사실대로 고쳤다(README·docs/06·dist/README.txt). 코드는 그대로라
+아래가 남은 작업이다. 근거는 v0.22.2(`c1d8872`) 코드.
+
+| # | 항목 | 근거 | 상태 |
+|---|---|---|---|
+| F24 | `[keybindings]` `quit`·`next`·`prev`·`select`·`toggle_preview`를 TUI가 읽게 하거나 설정·F2 화면에서 없애기 | `src/tui/app/input.rs`에 키 고정, 값을 읽는 곳 0건 (`registry.rs`·`settings/items.rs`에만 있음) | ⬜ 거짓 설정 |
+| F25 | `launcher.index_directories` 반영 또는 제거 | 읽는 곳 0건 (`settings_bridge.rs:141`은 기본값 복원만) | ⬜ 거짓 설정 |
+| F26 | `[[launcher.web_services]]` 사용자 웹 서비스 | `config/types.rs:146` 필드만 있고 `web/parsers.rs`는 내장 목록만 봄 | ⬜ 거짓 설정 |
+| F27 | Linux 키 엔진(evdev/uinput)과 전역 핫키 | `keybind/mod.rs` `StubBackend::start()`가 오류 반환 → `global_hotkey`도 등록 안 됨 | ⬜ |
+| F28 | Linux 클립보드 붙여넣기 주입 · 현재 위치 | `keybind/mod.rs` `inject_paste` "미지원" 로그, `location.rs` 비지원 | ⬜ |
+| F29 | macOS 보안 입력(Secure Input) 감지 — `kmd daemon status`·e2e 실패 메시지에 보유 프로세스 표시 | `IsSecureEventInputEnabled`·IOConsoleUsers 조회 0건. 보유자 PID는 CG 세션 API가 아니라 IOConsoleUsers에서 읽어야 한다(CG 값은 앞 앱) | ⬜ |
+| F30 | 데몬 SIGTERM/SIGINT 처리 — 종료 시 CapsLock hidutil 재맵 원복, 기존 `UserKeyMapping`과 병합 | `kmd-daemon/src/main.rs`에 신호 처리기 없음, `macos.rs` `apply_hidutil_remap`이 덮어씀 | ⬜ |
+| F31 | `launcher.prompt_templates`를 `kmd config set`으로도 | get만 있고 set 분기 없음 (`registry.rs`) — 지금은 `kmd prompt add/remove` | ⬜ 낮음 |
+| F32 | kanata와 데몬 키맵 동시 실행 감지 | 데몬이 kanata 실행 여부를 보지 않음 | ⬜ |

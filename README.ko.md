@@ -21,8 +21,9 @@ keymander는 이 세 가지 "이탈"을 없애려고 만들어졌습니다.
 2. **홈로우로부터의 이탈.** 화살표, Home/End, PageUp/Down, 심지어 Ctrl까지 —
    Vim과 HHKB에서 영감을 받은 홀드 레이어와 탭-홀드 키로 손을 움직이지 않고
    모두 닿습니다.
-3. **OS 사이의 이탈.** Windows, macOS, Linux에서 같은 키맵, 같은 런처, 같은
-   손가락 움직임. 어디에 앉든 손은 이미 알고 있습니다.
+3. **OS 사이의 이탈.** Windows와 macOS에서 같은 키맵, 같은 런처, 같은
+   손가락 움직임. Linux는 런처·TUI가 같고 키맵은 kanata로 씁니다(아래 백엔드
+   안내). 어디에 앉든 손은 이미 알고 있습니다.
 
 이 모든 것이 ~3MB 단일 바이너리 하나에 들어 있습니다. Electron 없음, 런타임
 없음, 요란한 설치 과정 없음.
@@ -59,6 +60,10 @@ kmd-desktop
 
 즉시 소환하려면 전역 핫키에 `kmd-desktop`을 연결하세요 (권장: `Alt+Space` —
 OS별 설정은 [영어 README](README.md#setting-up-a-global-hotkey) 참고).
+Windows·macOS에서는 데몬이 `[keybindings] global_hotkey = "alt+space"`로
+대신 등록해 줍니다. winget·포터블 설정에는 이미 들어 있지만, brew·apt·dnf는
+설정 파일을 만들지 않으므로(기본값은 빈 값) 예시 설정을 복사하거나
+`kmd config set keybindings.global_hotkey alt+space`를 실행하세요.
 
 ## 미션: 홈로우를 떠나지 않는 하루
 
@@ -66,16 +71,24 @@ OS별 설정은 [영어 README](README.md#setting-up-a-global-hotkey) 참고).
 느껴야 합니다. 아래 미션은 전부 실제 작업 상황입니다. 직접 해보고, 셀프
 체크로 확인하세요.
 
-먼저 키맵을 켭니다 (미션 2~4에 필요):
+먼저 키맵을 켭니다 (미션 2~4에 필요). 기기마다 백엔드는 **하나만** 고릅니다:
 
 ```bash
-kmd keymap init vim-nav    # vim-nav 프리셋 설치
-kmd keymap start           # 시작 (kanata 백엔드)
+# Windows / macOS — 내장 데몬 (추가 설치 없음)
+kmd daemon start           # Windows는 처음 실행할 때 로그인 자동 시작을 등록
+kmd daemon install         # macOS: 로그인 시 시작 등록 (손쉬운 사용 권한 필요)
+
+# Linux — 데몬에 키 훅이 없으므로 kanata
+kmd keymap init vim-nav    # vim-nav .kbd 프로필 생성
+kmd keymap start           # kanata 실행
 ```
 
-> 백엔드: [kanata](https://github.com/jtroo/kanata)는 세 OS 모두에서 동작하며
-> Linux에서는 유일한 경로입니다. Windows/macOS에서는 내장 데몬
-> (`kmd daemon start`)이 kanata 없이 같은 매핑을 네이티브로 제공합니다.
+> 백엔드: 내장 데몬의 키 훅은 **Windows·macOS 전용**입니다. Linux에서도 데몬은
+> 돌지만(타이머·인덱스 갱신·클립보드 수집) 키는 바꾸지 않으므로
+> [kanata](https://github.com/jtroo/kanata)가 유일한 키맵 경로입니다. 한 기기에서
+> kanata와 데몬 키맵을 함께 켜면 키가 두 번 바뀌니 하나만 쓰세요. kanata
+> 프리셋에는 `Alt+Space`가 없고(`CapsLock+Space`로 런처), 단어 이동이
+> `Ctrl+←/→`라 macOS에서는 Spaces 전환이 됩니다.
 
 ### 미션 1 — 찾지 말고 소환하라
 
@@ -113,7 +126,7 @@ kmd keymap start           # 시작 (kanata 백엔드)
 | 할 일 | 키 |
 |----|------|
 | nav 레이어 (미션 2 전부) | `CapsLock` 홀드 |
-| 한/영 전환 | `RAlt` 짧게 탭 — 한국어 키보드의 물리 한/영 자리 |
+| 한/영 전환 | `RAlt` 짧게 탭 — 한국어 키보드의 물리 한/영 자리 (`Shift+Space`도 됨) |
 
 키보드에서 가장 좋은 자리(홈로우, 왼쪽 새끼손가락)가 더 이상 잠금 키로
 낭비되지 않습니다. 트리거가 modifier가 아니므로 앱들의 `Alt`/`Ctrl` 단축키를
@@ -142,6 +155,7 @@ Option)로 통일됩니다. CapsLock을 실수로 짧게 스쳐도 아무 일도
 | 휠 위 / 아래 | `T` / `G` — 위 키는 위로, 아래 키는 아래로 |
 | 드래그 | `Space` 홀드 (엄지 담당이라 이동 손가락과 안 겹침) |
 | 정밀 모드 | + `LShift` 홀드 |
+| 좌 / 우 / 중 클릭 (오른손 별칭) | `J` / `K` / `L` |
 
 **왜 이 배치인가:** 실제 마우스 사용의 대부분은 *이동해서 클릭* — 목표까지
 가서 활성화하는 것입니다. 그래서 이동은 가속형이고(조준할 땐 느리게 시작,
@@ -154,10 +168,10 @@ Option)로 통일됩니다. CapsLock을 실수로 짧게 스쳐도 아무 일도
 
 ### 미션 5 — 다른 기계, 같은 손
 
-*상황: Mac에서 Windows 노트북으로 옮겨 앉거나, 온종일 Linux에 SSH로 접속하는
-날.*
+*상황: Mac에서 Windows 노트북으로, 또는 Linux 데스크톱으로 옮겨 앉는 날.*
 
-다른 OS에서 미션 1~4를 반복하세요. 같은 키, 같은 레이어, 같은 근육 기억.
+다른 OS에서 미션 1~4를 반복하세요. 같은 키, 같은 레이어, 같은 근육 기억
+(Linux는 kanata 프로필로).
 이 미션이 keymander의 존재 이유입니다.
 
 **승급 규칙 (vimtutor 방식):** 미션 1~4를 실제 작업 흐름으로 3일 연속, 실행과
@@ -182,6 +196,21 @@ Option)로 통일됩니다. CapsLock을 실수로 짧게 스쳐도 아무 일도
 > 맥과 윈도우의 손버릇을 나란히 비교합니다 ([설명](docs/19_key_stats.md)).
 
 ---
+
+## 알아 둘 것
+
+- **macOS에서 키가 전부 안 먹는데 `kmd daemon status`는 정상**이면 어떤 프로세스가
+  **보안 입력(Secure Input)**을 쥐고 있을 가능성이 큽니다(비밀번호 칸, 터미널의
+  "보안 키보드 입력", 비밀번호 관리자, 잠금 해제 뒤의 `loginwindow`). 켜져 있는
+  동안 macOS는 어떤 이벤트 탭에도 키를 주지 않습니다. keymander는 아직 이걸
+  감지하지 못하니 직접 확인하세요:
+  `ioreg -l -w 0 | grep -o '"kCGSSessionSecureInputPID"=[0-9]*' | sort -u` →
+  `ps -p <PID>`. 그 앱에서 끄고, `loginwindow`면 로그아웃 후 다시 로그인합니다.
+- **macOS에서 데몬이 비정상 종료되면 CapsLock이 F19로 남을 수 있습니다.**
+  재부팅하거나 `hidutil property --set '{"UserKeyMapping":[]}'`로 되돌립니다.
+  `kmd daemon stop`은 자동으로 되돌립니다.
+- 플랫폼별 지원 범위(Linux 키맵·클립보드 붙여넣기·현재 위치 없음 등)는
+  [영어 README — Platform support](README.md#platform-support)에 있습니다.
 
 ## 더 알아보기
 

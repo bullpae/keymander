@@ -13,6 +13,7 @@
   kmd(.exe)           CLI / TUI 런처
   kmd-desktop(.exe)   데스크탑 GUI 오버레이 (Spotlight 스타일)
   kmd-daemon(.exe)    백그라운드 데몬 (핫키, 키 바인딩, IPC)
+                      키 바인딩·핫키는 Windows/macOS 전용 — Linux는 kanata 사용
   kmd-data/           설정·DB·캐시 저장 (포터블 모드)
   README.txt          이 파일
 
@@ -45,8 +46,11 @@
   ** Windows — PowerToys **
   Keyboard Manager → Remap Shortcut → Alt+Space → kmd-desktop
 
-  ** 데몬 사용 시 (별도 설정 불필요) **
-  kmd-daemon start 만 실행하면 Alt+Space 로 자동 등록됨
+  ** 데몬 사용 시 (Windows/macOS) **
+  kmd-data/config.toml 의 [keybindings] global_hotkey = "alt+space" 가
+  들어 있어 kmd-daemon start 만 실행하면 Alt+Space 로 등록됨.
+  Linux 데몬은 키 훅이 없어 핫키를 등록하지 못합니다 — 데스크톱 환경의
+  단축키 설정에서 kmd-desktop 을 직접 연결하세요.
 
   ** 관리자 권한 창에서는 단축키가 동작하지 않습니다 (Windows) **
   "관리자: PowerShell" 처럼 관리자 권한으로 실행한 창이 앞에 있는 동안은
@@ -112,14 +116,22 @@
 
   config.toml 에서 키 바인딩을 자유롭게 설정할 수 있습니다.
 
-  1. active_profile = "custom" 으로 변경
+  프로필 이름은 세 가지로만 읽힙니다:
+    "vim-nav" (기본)  내장 nav·마우스 레이어 위에 적은 키만 덮어씀
+    "minimal"         내장 레이어 없음. 직접 적은 것만 쓰고, CapsLock 을
+                      정의하지 않았으면 CapsLock→Esc 가 더해짐
+    "none"            키맵 전체 끔 (global_hotkey 는 그대로 등록)
+  그 밖의 이름(예: "custom")은 vim-nav 로 취급되어 내장 레이어가 섞입니다.
+  어느 프로필이든 Shift+Space→한영 콤보는 자동으로 더해집니다.
+
+  1. 처음부터 직접 짜려면 active_profile = "minimal"
   2. [launcher.keymap.remaps], [launcher.keymap.layers.이름] 등 정의
-  3. kmd-daemon restart 또는 stop → start
+  3. kmd daemon restart (또는 kmd-daemon stop → kmd-daemon start)
 
   예) Alt+H/J/K/L 방향키, CapsLock→Escape, Shift+Space→한영:
 
     [launcher.keymap]
-    active_profile = "custom"
+    active_profile = "minimal"
 
     [launcher.keymap.remaps]
     CapsLock = "Escape"
